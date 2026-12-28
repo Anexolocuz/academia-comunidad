@@ -52,14 +52,47 @@ def guardar_estado(e):
 
 
 def consultar(url=None, timeout=15):
-    """(foto, error): la respuesta de `/api/salud` o por qué no se pudo obtener."""
+    """(foto, error): la respuesta de `/api/salud` o por qué no se pudo obtener.
+
+    Envía `X-Portal-Salud: 1` para no despertar al servicio si está en `deep_sleep` detrás de WakeGuard.
+    """
     try:
-        with urllib.request.urlopen((url or URL) + "/api/salud", timeout=timeout) as r:
+        req = urllib.request.Request((url or URL) + "/api/salud", headers={"X-Portal-Salud": "1"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read()), None
     except urllib.error.HTTPError as e:
         return None, f"HTTP {e.code}"
     except Exception as e:  # noqa: BLE001 - sin conexión, tiempo agotado, JSON roto: todo cuenta como «no responde»
         return None, f"{type(e).__name__}: {e}"[:160]
+
+
+def _unidad_fallida():
+    """True si systemd dejó la Academia en «failed»: se cayó, nadie la apagó a propósito."""
+    try:
+        r = subprocess.run(["systemctl", "--user", "is-failed", "academia.service"], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return r.stdout.strip() == "failed"
+
+
+def pausa_externa():
+    """True si la Academia está pausada a propósito por `ai busy`/`modo-juego` o `reposo`."""
+    try:
+        mj = json.loads((Path.home() / ".local/state/modo-juego/estado.json").read_text(encoding="utf-8"))
+        if mj.get("activo") and "academia" in (mj.get("detenidos") or []):
+            return True
+    except (OSError, ValueError):
+        pass
+    try:
+        rep = json.loads((Path.home() / ".local/state/reposo/estado.json").read_text(encoding="utf-8"))
+        ac = (rep.get("servicios") or {}).get("academia") or {}
+        # reposo escribe cada 20 s: si está parado, su última foto no debe callar una caída real
+        if time.time() - float(rep.get("ts") or 0) < 300:
+            # reposo llama «apagado» a todo lo que no corre, también a un servicio que se cayó y systemd dejó en «failed»
+            return ac.get("modo_actual") == "deep_sleep" or ac.get("modo_actual") == "apagado" and not _unidad_fallida()
+    except (OSError, ValueError, TypeError):
+        pass
+    return False
 
 
 def decidir(estado, foto, error, ahora, pausado=False):
@@ -108,11 +141,17 @@ def enviar(texto):
 
 def comprobar(ahora=None):
     ahora = ahora or time.time()
+    pausado = PAUSA.exists() or pausa_externa()
     foto, error = consultar()
-    pausado = PAUSA.exists()
-    if foto is not None and pausado:
+    if isinstance(foto, dict) and foto.get("reposo"):
+        foto, error, pausado = None, "en reposo (deep_sleep)", True
+    if foto is not None and PAUSA.exists():
         PAUSA.unlink(missing_ok=True)      # el servicio volvió: la pausa ya cumplió su función
         pausado = False
+    if pausado and foto is None:
+        estado = {"fallos": 0, "avisados": {k: v for k, v in leer_estado().get("avisados", {}).items() if k != "servicio_caido"}}
+        guardar_estado(estado)
+        return 0
     estado, msgs = decidir(leer_estado(), foto, error, ahora, pausado)
     sin_entregar = []
     for m in msgs:

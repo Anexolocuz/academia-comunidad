@@ -1,0 +1,6 @@
+{
+  "nombre": "Arcade",
+  "descripcion": "Atrevida: magenta de videojuego sobre violeta",
+  "claro": {"fondo": "#f0eaff", "panel": "#ffffff", "panel2": "#e0d4ff", "texto": "#1c0b3d", "suave": "#5b4886", "borde": "#c9b5f5", "acento": "#b90071", "acento-t": "#ffffff", "bien": "#12663f", "mal": "#b3261e", "medio": "#7a4f00"},
+  "oscuro": {"fondo": "#0d0618", "panel": "#180c2b", "panel2": "#261445", "texto": "#f2eaff", "suave": "#b9a3dd", "borde": "#43267a", "acento": "#ff6ac9", "acento-t": "#33001f", "bien": "#74d3a0", "mal": "#ff9a91", "medio": "#edbd62"}
+}

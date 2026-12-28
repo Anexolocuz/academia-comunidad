@@ -1,0 +1,6 @@
+{
+  "nombre": "Clásica",
+  "descripcion": "El azul de siempre",
+  "claro": {"fondo": "#f3f5f8", "panel": "#ffffff", "panel2": "#eef1f6", "texto": "#161922", "suave": "#5a6272", "borde": "#dce1ea", "acento": "#4160e8", "acento-t": "#ffffff", "bien": "#12663f", "mal": "#b3261e", "medio": "#7a4f00"},
+  "oscuro": {"fondo": "#0e1015", "panel": "#171a22", "panel2": "#20242f", "texto": "#eceef4", "suave": "#969dad", "borde": "#2a303d", "acento": "#7c93ff", "acento-t": "#0a0d18", "bien": "#74d3a0", "mal": "#ff9a91", "medio": "#edbd62"}
+}

@@ -1,32 +1,16 @@
 [
-  {
-    "id": "clasico",
-    "nombre": "Clásica",
-    "descripcion": "La de siempre: azul tranquilo"
-  },
-  {
-    "id": "bosque",
-    "nombre": "Bosque",
-    "descripcion": "Verdes suaves, descansa la vista"
-  },
-  {
-    "id": "oceano",
-    "nombre": "Océano",
-    "descripcion": "Azules y turquesas"
-  },
-  {
-    "id": "atardecer",
-    "nombre": "Atardecer",
-    "descripcion": "Cálida: naranjas y corales"
-  },
-  {
-    "id": "sepia",
-    "nombre": "Sepia",
-    "descripcion": "Para leer mucho rato, como papel"
-  },
-  {
-    "id": "alto-contraste",
-    "nombre": "Alto contraste",
-    "descripcion": "Accesible: máximo contraste y bordes marcados"
-  }
+  {"id": "frontera", "nombre": "Frontera", "descripcion": "La de partida: azul petróleo sereno"},
+  {"id": "clasico", "nombre": "Clásica", "descripcion": "El azul de siempre"},
+  {"id": "oceano", "nombre": "Océano", "descripcion": "Azules y turquesas"},
+  {"id": "bosque", "nombre": "Bosque", "descripcion": "Verdes suaves, descansa la vista"},
+  {"id": "lavanda", "nombre": "Lavanda", "descripcion": "Soñadora y tranquila: violetas suaves"},
+  {"id": "cerezo", "nombre": "Cerezo", "descripcion": "Cercana y dulce: rosas de flor"},
+  {"id": "tropical", "nombre": "Tropical", "descripcion": "Alegre: turquesa con coral"},
+  {"id": "citrico", "nombre": "Cítrica", "descripcion": "Con energía: lima y limón"},
+  {"id": "atardecer", "nombre": "Atardecer", "descripcion": "Cálida: naranjas y corales"},
+  {"id": "arcade", "nombre": "Arcade", "descripcion": "Atrevida: magenta de videojuego sobre violeta"},
+  {"id": "medianoche", "nombre": "Medianoche", "descripcion": "Elegante: azul noche con dorado"},
+  {"id": "grafito", "nombre": "Grafito", "descripcion": "Sobria: grises con un toque naranja"},
+  {"id": "sepia", "nombre": "Sepia", "descripcion": "Para leer mucho rato, como papel"},
+  {"id": "alto-contraste", "nombre": "Alto contraste", "descripcion": "Accesible: máximo contraste y bordes marcados"}
 ]

@@ -13,7 +13,7 @@ No es un CI ni te compara con nadie. Te compara con los niveles de tus rutas:
 
 ## Cómo subirlo
 
-1. Abre **☀️ Hoy** (o **⚡ Reto** en el menú).
+1. Abre **☀️ Hoy** (o **⚡ Reto** en Aprender).
 2. Toca **⚡ Reto**: 10 preguntas de tus lecciones, 60 segundos cada una (~5 minutos).
 3. Primero di si la sabes (💪 La sé · 🤔 Creo · 🤷 No sé) y luego responde sin buscar. En el PC: teclas `S`/`C`/`N`, luego `1`-`4` y `Enter`.
 4. Al final ves cuánto subió o bajó, tu récord y **qué estudiar ahora**.

@@ -19,6 +19,7 @@ import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 
 import unicodedata
+import urllib.request
 import ciencia
 import ia
 from base import ejecutar, fila, filas
@@ -31,31 +32,39 @@ ACADEMICAS = ("doi.org", "arxiv.org", "nature.com", "science.org", "sciencedirec
               "ieee.org", "acm.org", "aps.org", "iop.org", "pnas.org", "cell.com", "thelancet.com", "nejm.org", "bmj.com",
               "plos.org", "jstor.org", "ncbi.nlm.nih.gov", "pubmed", "openalex.org", "semanticscholar.org",
               "tandfonline.com", "sagepub.com", "oup.com", "cambridge.org/core", "annualreviews.org", "aip.org",
-              "rsc.org", "acs.org", "frontiersin.org", "biorxiv.org", "medrxiv.org", "ssrn.com", "nber.org")
+              "rsc.org", "acs.org", "frontiersin.org", "biorxiv.org", "medrxiv.org", "ssrn.com", "nber.org",
+              "doaj.org", "doabooks.org", "hal.science", "hal.archives-ouvertes.fr", "europepmc.org",
+              "scielo.org", "scielo.br", "scielo.org.mx", "scielo.org.co", "redalyc.org", "dialnet.unirioja.es",
+              "royalsocietypublishing.org", "distill.pub")
 OFICIALES = (".gov", ".gob.", ".gouv.", ".gc.ca", "europa.eu", "who.int", "un.org", "oecd.org", "imf.org",
              "worldbank.org", "bis.org", "federalreserve.gov", "banrep.gov.co", "dane.gov.co", "nist.gov", "iso.org",
              "ietf.org", "w3.org", "nasa.gov", "esa.int", "cern.ch", "ipcc.ch", "unesco.org", "iea.org", "wto.org",
              "cepal.org", "iadb.org", "ilo.org", "wipo.int", "itu.int", "nih.gov", "cdc.gov", "bcrp.gob.pe", "bcentral.cl",
-             "banxico.org.mx", "bcra.gob.ar", "bde.es", "ine.es", "inegi.org.mx")
+             "banxico.org.mx", "bcra.gob.ar", "bde.es", "ine.es", "inegi.org.mx", "ecb.europa.eu", "cisa.gov")
 UNIVERSIDADES = (".edu", ".ac.", ".edu.", "unal.edu.co", "unam.mx", "ethz.ch", "epfl.ch", "mpg.de", "csic.es",
-                 "uba.ar", "uchile.cl", "usp.br", "uniandes.edu.co")
+                 "uba.ar", "uchile.cl", "usp.br", "uniandes.edu.co", "mitpress.mit.edu")
 VERIFICADORES = ("snopes.com", "factcheck.org", "politifact.com", "fullfact.org", "maldita.es", "newtral.es",
                  "colombiacheck.com", "chequeado.com", "factual.afp.com", "verificado.com.mx", "efe.com/efe-verifica",
-                 "lasillavacia.com/detector", "reuters.com/fact-check", "apnews.com/ap-fact-check", "healthfeedback.org",
-                 "climatefeedback.org", "sciencefeedback.co", "leadstories.com", "factchecker", "verificat.cat",
-                 "animalpolitico.com/sabueso", "ecuadorchequea.com", "fastcheck.cl")
-REFERENCIA = ("wikipedia.org", "britannica.com", "openstax.org", "libretexts.org", "khanacademy.org",
-              "mathworld.wolfram.com", "developer.mozilla.org", "docs.python.org", "learn.microsoft.com", "docs.oracle.com",
-              "investopedia.com", "quantamagazine.org", "scientificamerican.com", "newscientist.com", "plato.stanford.edu",
-              "iep.utm.edu", "physics.info", "hyperphysics", "feynmanlectures.caltech.edu", "ocw.mit.edu", "rae.es",
-              "technologyreview.com", "spectrum.ieee.org", "arstechnica.com", "nationalgeographic")
+                 "efeverifica.efe.com", "lasillavacia.com/detector", "reuters.com/fact-check", "apnews.com/ap-fact-check",
+                 "healthfeedback.org", "climatefeedback.org", "sciencefeedback.co", "leadstories.com", "factchecker",
+                 "verificat.cat", "animalpolitico.com/sabueso", "ecuadorchequea.com", "fastcheck.cl",
+                 "lupa.uol.com.br", "aosfatos.org", "observador.pt")
+REFERENCIA = ("wikipedia.org", "wikibooks.org", "gutenberg.org", "britannica.com", "openstax.org", "libretexts.org",
+              "khanacademy.org", "mathworld.wolfram.com", "developer.mozilla.org", "docs.python.org",
+              "learn.microsoft.com", "docs.oracle.com", "developer.android.com", "kernel.org", "rust-lang.org",
+              "cppreference.com", "pytorch.org", "tensorflow.org", "investopedia.com", "quantamagazine.org",
+              "scientificamerican.com", "newscientist.com", "plato.stanford.edu", "iep.utm.edu", "physics.info",
+              "hyperphysics", "feynmanlectures.caltech.edu", "ocw.mit.edu", "rae.es", "technologyreview.com",
+              "spectrum.ieee.org", "arstechnica.com", "nationalgeographic", "agenciasinc.es", "theconversation.com")
 MEDIOS = ("reuters.com", "apnews.com", "afp.com", "bbc.", "nytimes.com", "washingtonpost.com", "theguardian.com",
-          "ft.com", "economist.com", "wsj.com", "bloomberg.com", "elpais.com", "elmundo.es", "lemonde.fr", "dw.com",
-          "france24.com", "aljazeera.com", "npr.org", "elespectador.com", "eltiempo.com", "lanacion.com.ar",
+          "ft.com", "economist.com", "wsj.com", "bloomberg.com", "elpais.com", "elmundo.es", "lemonde.fr", "rfi.fr",
+          "dw.com", "france24.com", "aljazeera.com", "npr.org", "elespectador.com", "eltiempo.com", "lanacion.com.ar",
           "clarin.com", "infobae.com", "eluniversal.com.mx", "emol.com", "larepublica.co", "portafolio.co",
           "valoraanalitik.com", "axios.com", "politico.com", "theverge.com", "wired.com", "efe.com", "europapress.es",
           "cnn.com", "nature.com/articles/d", "science.org/content/article", "lasillavacia.com", "semana.com",
-          "elcomercio.pe", "latercera.com", "milenio.com", "eldiario.es", "elconfidencial.com", "cincodias")
+          "elcomercio.pe", "latercera.com", "milenio.com", "eldiario.es", "elconfidencial.com", "cincodias",
+          "lwn.net", "schneier.com", "thehackernews.com", "bleepingcomputer.com", "krebsonsecurity.com",
+          "tagesschau.de", "agenciabrasil.ebc.com.br")
 BAJA = ("medium.com", "blogspot.", "wordpress.com", "wikihow.com", "answers.", "ehow.", "monografias.com",
         "rincondelvago", "buenastareas", "prezi.com", "studocu", "coursehero", "chegg", "brainly", "lifeder.com",
         "significados.com", "concepto.de", "ejemplos.co", "sutori", "steemit", "substack.com", "zenodo.org")
@@ -136,17 +145,19 @@ def _portada(url):
 
 # ------------------------------------------------------------------ búsqueda agresiva
 def buscar_fuentes(consultas, consultas_en=(), n=12, verificadores=False, academicas=True, leer=True, largo=3000,
-                   excluir=()):
-    """Junta fuentes para un tema o unas afirmaciones. `consultas` en español, `consultas_en` en inglés."""
+                   excluir=(), idiomas=None):
+    """Junta fuentes para un tema o unas afirmaciones. `consultas` en el idioma principal y `consultas_en` en inglés.
+    `idiomas` opcional limita/prioriza Wikipedia y búsquedas web según los idiomas que la persona domina."""
     crudas = []
     def lanzar(q, idioma):
         return [dict(r, idioma=idioma) for r in ia.buscar_web(q, 8, idioma)]
-    # Pocas consultas bien elegidas (van en fila, una cada 1,2 s, con caché): las principales en español e inglés y
-    # UNA dirigida a cada tipo de fuente de calidad (Wikipedia, .edu, .gov, verificadores) con la consulta principal.
-    es, en = list(consultas)[:3], list(consultas_en)[:3]
-    tareas = [(q, "es") for q in es] + [(q, "en") for q in en]
+    idiomas_usr = tuple(idiomas) if idiomas else ("es", "en")
+    es = list(consultas)[:3]
+    en = list(consultas_en)[:3] if ("en" in idiomas_usr or not idiomas) else []
+    lang_es = idiomas_usr[0] if idiomas_usr else "es"
+    tareas = [(q, lang_es) for q in es] + [(q, "en") for q in en]
     if es:
-        tareas.append((f"{es[0]} site:wikipedia.org", "es"))
+        tareas.append((f"{es[0]} site:wikipedia.org", lang_es))
     if en:
         tareas += [(f"{en[0]} site:edu", "en"), (f"{en[0]} site:gov", "en")]
     if verificadores:
@@ -194,6 +205,11 @@ def buscar_fuentes(consultas, consultas_en=(), n=12, verificadores=False, academ
             break
         if c not in elegidas and c["fiabilidad"]["nivel"] >= 2:
             elegidas.append(c)
+    if len(elegidas) < 3:
+        for f in _respaldo_directo(consultas, consultas_en, vistos, academicas=academicas, idiomas=idiomas_usr):
+            if len(elegidas) >= n:
+                break
+            elegidas.append(f)
     elegidas = elegidas[:n]
     if leer:
         from noticias import _texto_articulo
@@ -207,8 +223,48 @@ def buscar_fuentes(consultas, consultas_en=(), n=12, verificadores=False, academ
     return elegidas
 
 
+def _respaldo_directo(consultas, consultas_en, vistos, academicas=True, idiomas=("es", "en")):
+    """Cuando SearXNG entra en pausa (429) o OpenAlex falla, busca directo en Wikipedia API, Crossref, DOAJ y arXiv."""
+    out = []
+    langs = list(dict.fromkeys([c for c in (idiomas or ("es", "en")) if c]))
+    pares = []
+    for lang in langs:
+        q = (list(consultas_en)[:1] if lang == "en" and consultas_en else list(consultas)[:1])
+        if q and q[0]:
+            pares.append((q[0], lang))
+    for q, lang in pares:
+        try:
+            u = f"https://{lang}.wikipedia.org/w/api.php?" + urllib.parse.urlencode({
+                "action": "query", "generator": "search", "gsrsearch": q, "gsrlimit": 2,
+                "prop": "extracts|info", "exintro": 1, "explaintext": 1, "inprop": "url", "format": "json"})
+            req = urllib.request.Request(u, headers={"User-Agent": "Academia/1 (verificacion)"})
+            with urllib.request.urlopen(req, timeout=8) as r:
+                pages = (json.loads(r.read()).get("query") or {}).get("pages") or {}
+            for p in pages.values():
+                url = (p.get("fullurl") or "").split("#")[0]
+                ext = (p.get("extract") or "").strip()
+                if not url or url in vistos or len(ext) < 80:
+                    continue
+                vistos.add(url)
+                out.append({"titulo": p.get("title") or url, "url": url, "texto": ext[:3000],
+                            "fiabilidad": fiabilidad(url), "clase": "web", "leido": True, "relevancia": 0.9})
+        except Exception:
+            pass
+    if academicas:
+        for q in list(consultas_en)[:1] or list(consultas)[:1]:
+            for p in ciencia._crossref(q, 2) + ciencia._doaj(q, 2) + ciencia._arxiv(q, 2):
+                if p.get("url") and p["url"] not in vistos and p.get("resumen"):
+                    vistos.add(p["url"])
+                    out.append({"titulo": p["titulo"], "url": p["url"], "texto": p["resumen"],
+                                "fiabilidad": {"nivel": 4, "tipo": "académica", "dominio": dominio(p["url"]) or "doi.org"},
+                                "clase": "paper", "autores": p.get("autores"), "anio": p.get("anio"),
+                                "citas": p.get("citas")})
+    return out
+
+
 # ------------------------------------------------------------------ comparador
 VEREDICTOS = ["confirmada", "confirmada con matices", "en disputa", "contradicha", "sin evidencia"]
+LOTE_AFIRMACIONES = 5
 
 
 def _esquema(k, n_af=None):
@@ -240,15 +296,33 @@ def _confianza(apoyan, contradicen, fs):
     return "baja", peso
 
 
-def comparar(ctx, afirmaciones, fuentes, contexto=""):
+def _sanear_comparacion(dato):
+    """Descarta objetos truncados del final si al menos queda un resultado válido."""
+    if not isinstance(dato, dict):
+        return dato
+    out = dict(dato)
+    if isinstance(out.get("resultados"), list):
+        ok = [x for x in out["resultados"]
+              if isinstance(x, dict) and str(x.get("afirmacion") or "").strip()
+              and x.get("veredicto") in VEREDICTOS and isinstance(x.get("apoyan"), list)
+              and isinstance(x.get("contradicen"), list) and "matiz" in x]
+        if ok:
+            out["resultados"] = ok[:16]
+    if isinstance(out.get("diferencias"), list):
+        out["diferencias"] = [x for x in out["diferencias"]
+                              if isinstance(x, dict) and str(x.get("aspecto") or "").strip()
+                              and isinstance(x.get("fuentes"), list) and "detalle" in x][:8]
+    return out
+
+
+def _comparar_lote(ctx, afirmaciones, fuentes, contexto=""):
     from lecciones import SISTEMA_BASE
     k = len(fuentes)
     bloque = "\n\n".join(
         f"### FUENTE {i} · {f['fiabilidad']['dominio']} ({f['fiabilidad']['tipo']}, fiabilidad {f['fiabilidad']['nivel']}/4)"
         f"\n{f['titulo']}\n{f['texto'][:2600]}" for i, f in enumerate(fuentes))
     lista = "\n".join(f"{i + 1}. {a}" for i, a in enumerate(afirmaciones))
-    ctx.fase(f"Contrastando {len(afirmaciones)} afirmaciones con {k} fuentes")
-    r = ctx.chat([{"role": "system", "content": SISTEMA_BASE}, {"role": "user", "content": (
+    return ctx.chat([{"role": "system", "content": SISTEMA_BASE}, {"role": "user", "content": (
         f"{contexto}\nVerifica cada afirmación contra las fuentes, con rigor de verificador de datos.\n"
         "- apoyan / contradicen: índices de las fuentes cuyo TEXTO lo dice explícitamente (no supongas; si una fuente no "
         "lo trata, no la pongas).\n- veredicto: confirmada (varias fuentes la apoyan y ninguna la contradice), "
@@ -259,7 +333,30 @@ def comparar(ctx, afirmaciones, fuentes, contexto=""):
         "lista), diciendo qué fuente dice qué.\n- conclusion: 2-3 frases: qué está bien establecido y qué no.\n"
         "Pesa más las fuentes de mayor fiabilidad. Todo en español. JSON compacto.\n\n"
         f"AFIRMACIONES:\n{lista}\n\nFUENTES:\n{bloque}")}],
-        max_tokens=4500, temperatura=0.2, esquema=_esquema(k))
+        max_tokens=3000, temperatura=0.2, esquema=_esquema(k), sanear=_sanear_comparacion)
+
+
+def comparar(ctx, afirmaciones, fuentes, contexto=""):
+    k = len(fuentes)
+    resultados, diferencias, conclusiones = [], [], []
+    dif_vistos = set()
+    lotes = [afirmaciones[i:i + LOTE_AFIRMACIONES] for i in range(0, len(afirmaciones), LOTE_AFIRMACIONES)] or [[]]
+    for idx, lote in enumerate(lotes, 1):
+        if not lote:
+            continue
+        pref = f" (lote {idx}/{len(lotes)})" if len(lotes) > 1 else ""
+        ctx.fase(f"Contrastando {len(afirmaciones)} afirmaciones con {k} fuentes{pref}")
+        rl = _comparar_lote(ctx, lote, fuentes, contexto)
+        resultados += rl.get("resultados", [])
+        for dif in rl.get("diferencias", []):
+            clave_d = (dif.get("aspecto") or "").strip().lower()
+            if clave_d and clave_d not in dif_vistos:
+                dif_vistos.add(clave_d)
+                diferencias.append(dif)
+        if (rl.get("conclusion") or "").strip():
+            conclusiones.append(rl["conclusion"].strip())
+    r = {"resultados": resultados, "diferencias": diferencias[:8],
+         "conclusion": " ".join(conclusiones[:2])[:900]}
     for x in r["resultados"]:
         x["apoyan"] = sorted({i for i in x["apoyan"] if 0 <= i < k})
         x["contradicen"] = sorted({i for i in x["contradicen"] if 0 <= i < k and i not in x["apoyan"]})
@@ -304,17 +401,34 @@ def _guardar(usuario, clave, titulo, datos):
     return datos
 
 
-def verificar_leccion(ctx, usuario, tid):
+def _recortar_equilibrado(contenido, max_chars=15800):
+    """Extrae texto repartido entre todas las secciones (incluyendo Matices, Más a fondo y Horizonte)."""
     import adaptativo as aa
+    secs = aa._secciones(contenido)
+    if not secs:
+        return (contenido or "")[:max_chars]
+    elegidas = [(ti, tx) for ti, tx in secs
+                if not re.match(r"^(?:vocabulario|bibliograf|fuentes)\b", ti.strip(), re.I)] or secs
+    presupuesto = max(500, (max_chars - 30 * len(elegidas)) // len(elegidas))
+    partes = []
+    for ti, tx in elegidas:
+        tx = tx.strip()
+        if len(tx) <= presupuesto:
+            partes.append(f"## {ti}\n{tx}")
+        else:
+            cabeza = int(presupuesto * 0.65)
+            cola = max(0, presupuesto - cabeza - 8)
+            partes.append(f"## {ti}\n{tx[:cabeza]}\n[...]\n{tx[-cola:]}" if cola else f"## {ti}\n{tx[:presupuesto]}")
+    return "\n\n".join(partes)[:max_chars]
+
+
+def verificar_leccion(ctx, usuario, tid):
     import curriculo as cur
     lecc = fila("SELECT contenido, fuentes FROM leccion WHERE usuario=? AND tema=?", (usuario, tid))
     t = cur.tema(tid, usuario)
     if not lecc or not t:
         raise ValueError("lección no encontrada")
-    secs = aa._secciones(lecc["contenido"])
-    partes = [(ti, aa._recortar_parte(tx, 2200)) for ti, tx in secs if ti.lower().startswith("parte ")] or \
-             [("Lección", lecc["contenido"][:14000])]
-    texto = "\n\n".join(f"## {ti}\n{tx}" for ti, tx in partes)
+    texto = _recortar_equilibrado(lecc["contenido"])
     ex = _extraer(ctx, texto, f"Lección «{t['t']}» ({t['d']}).")
     ya = {f.get("url") for f in json.loads(lecc["fuentes"] or "[]")}
     ctx.fase("Buscando fuentes verificadas (académicas, oficiales, referencia)")

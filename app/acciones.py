@@ -18,18 +18,25 @@
 Cada persona tiene su lista (`accion_vigilada`), sus pronósticos y sus alertas; los precios, el mapa de relaciones y
 las noticias de cada símbolo son datos públicos y se comparten como caché. Nada de esto es asesoría financiera.
 """
+import gzip
 import html as _html
+import http.client
+import http.cookiejar
 import json
 import math
+import random
 import re
 import statistics
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from zoneinfo import ZoneInfo
 
 import familia_energia as _energia   # datos de la familia ⚡ energía eléctrica
+import familia_tecnologia as _tecnologia   # datos de la familia 💻 tecnología y microchips
 from datetime import datetime, timezone
 
 import curriculo as cur
@@ -47,7 +54,9 @@ ejecutar("""CREATE TABLE IF NOT EXISTS accion_vigilada (
   usuario TEXT, simbolo TEXT, orden INTEGER DEFAULT 0, nota TEXT,
   alerta_arriba REAL, alerta_abajo REAL, alerta_pct REAL DEFAULT 4,   -- avisar si el precio cruza o se mueve ±x % en el día
   visto REAL, agregada REAL, PRIMARY KEY (usuario, simbolo))""")
-for _col in ("cantidad REAL", "precio_compra REAL", "grupo TEXT"):   # grupo: lista plegable (p. ej. energia)   # 💼 cartera (2026-10-28): cuántas tiene y a qué precio
+for _col in ("cantidad REAL", "precio_compra REAL", "grupo TEXT", "estrella INTEGER",
+             "tema_usuario TEXT", "subtema_usuario TEXT", "sector_usuario TEXT",
+             "clasif_origen TEXT", "clasif_motivo TEXT"):   # grupo: lista plegable; estrella: ⭐ manual; *_usuario: clasificación manual o IA
     if _col.split()[0] not in {r["name"] for r in filas("PRAGMA table_info(accion_vigilada)")}:
         ejecutar(f"ALTER TABLE accion_vigilada ADD COLUMN {_col}")
 # Velas (2026-10-29): las series guardadas antes no traen la apertura; se marcan viejas para bajarlas de nuevo
@@ -77,8 +86,11 @@ YAHOO = "https://query1.finance.yahoo.com"
 SIMBOLO = re.compile(r"^[A-Za-z0-9.\-^=]{1,20}$")
 TIPOS = {"EQUITY": "acción", "ETF": "ETF", "INDEX": "índice", "MUTUALFUND": "fondo", "CRYPTOCURRENCY": "cripto",
          "CURRENCY": "divisa", "FUTURE": "futuro"}
-MAX_TOTAL = 400                  # tope de acciones vigiladas por persona (lista principal + grupos plegables)
-COTIZACION_VIGENTE = 300          # s: precios de menos de 5 min no se vuelven a pedir
+MAX_TOTAL = 800                  # tope de acciones vigiladas por persona (lista principal + grupos plegables)
+COTIZACION_VIGENTE = 300          # s: precios de menos de 5 min no se vuelven a pedir con mercado abierto
+COTIZACION_CERRADO = 3600         # s: con la bolsa ya cerrada y cierre guardado, basta cada 1 h
+COTIZACION_FINDE = 4 * 3600       # s: fin de semana tras el cierre, cada 4 h
+REFRESCO_COOLDOWN = 20            # s: pausa mínima entre refrescos forzados a mano
 NOTICIAS_VIGENTES = 3 * 3600      # s: las noticias de un símbolo se buscan como mucho cada 3 h (salvo a mano)
 RELACIONES_VIGENTES = 30 * 86400
 DIAS_NOTICIAS = 14
@@ -100,6 +112,16 @@ CONCEPTOS = [("finanzas.inversion.1", "Volatilidad, riesgo y rendimiento"),
 PAPELES = {"competidores": "competidor", "proveedores": "proveedor", "clientes": "cliente"}
 
 _red = threading.Lock()   # Google Noticias de a una consulta por vez (sin ráfagas)
+_http_local = threading.local()   # conexiones HTTPS reutilizadas (keep-alive) por hilo para Yahoo
+_crumb_lock = threading.Lock()
+_crumb_estado = {"crumb": None, "cookie": None, "ts": 0.0}
+CRUMB_VIGENTE = 1800
+LOTE_YAHOO = 80
+_vuelo_lock = threading.Lock()
+_en_vuelo = {}                    # simbolo -> threading.Event (evita descargas duplicadas en paralelo)
+_errores_recientes = {}           # simbolo -> (ts_error, mensaje)
+_refresco_lock = threading.Lock()
+_refrescos = {}                   # usuario -> estado del refresco en segundo plano
 
 
 def etiqueta(p):
@@ -116,6 +138,92 @@ def _get(url, timeout=15):
         return r.read()
 
 
+def _yahoo_conn(host, timeout):
+    """Conexión HTTPS reutilizable por hilo (keep-alive) hacia Yahoo Finance."""
+    conns = getattr(_http_local, "conns", None)
+    if conns is None:
+        conns = {}
+        _http_local.conns = conns
+    c = conns.get(host)
+    if c is None:
+        c = http.client.HTTPSConnection(host, timeout=timeout)
+        conns[host] = c
+    else:
+        c.timeout = timeout
+    return c
+
+
+def _yahoo_cerrar(host):
+    conns = getattr(_http_local, "conns", None) or {}
+    c = conns.pop(host, None)
+    if c is not None:
+        try:
+            c.close()
+        except Exception:
+            pass
+
+
+def _yahoo_get(url, timeout=12, intentos=3, extra_headers=None):
+    """Descarga JSON de Yahoo Finance con keep-alive, gzip y reintento con backoff ante 429/5xx/cortes."""
+    u = urllib.parse.urlsplit(url)
+    host = u.netloc
+    ruta = u.path + (f"?{u.query}" if u.query else "")
+    headers = {"User-Agent": UA, "Accept": "application/json,*/*", "Accept-Encoding": "gzip", "Connection": "keep-alive"}
+    if extra_headers:
+        headers.update(extra_headers)
+    ultimo = None
+    for k in range(intentos):
+        c = _yahoo_conn(host, timeout)
+        try:
+            c.request("GET", ruta, headers=headers)
+            resp = c.getresponse()
+            cuerpo = resp.read()
+            if resp.status == 200:
+                if (resp.getheader("Content-Encoding") or "").lower() == "gzip":
+                    cuerpo = gzip.decompress(cuerpo)
+                return cuerpo
+            if resp.status == 429 or resp.status >= 500:
+                ra = resp.getheader("Retry-After")
+                espera = min(4.0, float(ra)) if ra and ra.isdigit() else min(4.0, 0.5 * (2 ** k) + random.uniform(0, 0.25))
+                ultimo = urllib.error.HTTPError(url, resp.status, resp.reason, resp.headers, None)
+                if k + 1 < intentos:
+                    time.sleep(espera)
+                    continue
+                raise ultimo
+            raise urllib.error.HTTPError(url, resp.status, resp.reason, resp.headers, None)
+        except (http.client.HTTPException, OSError, TimeoutError) as e:
+            _yahoo_cerrar(host)
+            ultimo = e
+            if k + 1 < intentos:
+                time.sleep(min(2.5, 0.35 * (2 ** k)))
+                continue
+            raise
+    raise ultimo or RuntimeError("fallo al consultar Yahoo Finance")
+
+
+def _yahoo_crumb(forzar=False):
+    """Obtiene y cachea cookie + crumb para consultas en lote (`/v7/finance/quote`)."""
+    ahora = time.time()
+    with _crumb_lock:
+        if not forzar and _crumb_estado["crumb"] and (ahora - _crumb_estado["ts"]) < CRUMB_VIGENTE:
+            return _crumb_estado["crumb"], _crumb_estado["cookie"]
+        cj = http.cookiejar.CookieJar()
+        op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+        op.addheaders = [("User-Agent", UA), ("Accept", "*/*")]
+        try:
+            with op.open("https://fc.yahoo.com", timeout=8) as r:
+                r.read()
+        except urllib.error.HTTPError:
+            pass   # fc.yahoo.com responde 404 pero entrega la cookie de sesión
+        with op.open(f"{YAHOO}/v1/test/getcrumb", timeout=8) as r:
+            crumb = r.read().decode("utf-8", "replace").strip()
+        if not crumb or "<" in crumb:
+            raise ValueError("crumb inválido de Yahoo Finance")
+        cookie = "; ".join(f"{c.name}={c.value}" for c in cj)
+        _crumb_estado.update({"crumb": crumb, "cookie": cookie, "ts": time.time()})
+        return crumb, cookie
+
+
 # ------------------------------------------------------------------ mercado
 def buscar(q):
     """Símbolos que coinciden con el texto (nombre o símbolo), de Yahoo Finance."""
@@ -125,7 +233,7 @@ def buscar(q):
     url = f"{YAHOO}/v1/finance/search?" + urllib.parse.urlencode({"q": q, "quotesCount": 10, "newsCount": 0,
                                                                  "lang": "es-419", "region": "CO"})
     try:
-        datos = json.loads(_get(url, 10))
+        datos = json.loads(_yahoo_get(url, 10, intentos=2))
     except Exception:
         return []
     out = []
@@ -139,9 +247,10 @@ def buscar(q):
     return out
 
 
-def _descargar(simbolo):
-    url = f"{YAHOO}/v8/finance/chart/{urllib.parse.quote(simbolo)}?range=2y&interval=1d&includePrePost=false&events=div"
-    datos = json.loads(_get(url, 15))["chart"]
+def _descargar(simbolo, rango="2y"):
+    ev = "&events=div" if rango == "2y" else ""
+    url = f"{YAHOO}/v8/finance/chart/{urllib.parse.quote(simbolo)}?range={rango}&interval=1d&includePrePost=false{ev}"
+    datos = json.loads(_yahoo_get(url, 12, intentos=3))["chart"]
     if datos.get("error") or not datos.get("result"):
         raise ValueError((datos.get("error") or {}).get("description") or "símbolo desconocido")
     r = datos["result"][0]
@@ -162,14 +271,183 @@ def _descargar(simbolo):
         cambio = (precio / previo - 1) * 100
     pagos = sorted((int(v.get("date") or k), float(v["amount"])) for k, v in
                    ((r.get("events") or {}).get("dividends") or {}).items() if v.get("amount"))
+    tps = m.get("currentTradingPeriod") or {}
+    tp = tps.get("regular") or {}
+    tp_pre = tps.get("pre") or {}
+    tp_post = tps.get("post") or {}
     meta = {"precio": precio, "previo": previo, "cambio": cambio,
-            "dividendos": [[t, a] for t, a in pagos],      # [fecha, monto por acción] de los últimos 2 años
+            "dividendos": [[t, a] for t, a in pagos] if rango == "2y" else None,      # [fecha, monto] últimos 2 años
             "hora": m.get("regularMarketTime"), "max52": m.get("fiftyTwoWeekHigh"), "min52": m.get("fiftyTwoWeekLow"),
             "max_dia": m.get("regularMarketDayHigh"), "min_dia": m.get("regularMarketDayLow"),
-            "volumen": m.get("regularMarketVolume"), "zona": m.get("exchangeTimezoneName")}
+            "volumen": m.get("regularMarketVolume"), "zona": m.get("exchangeTimezoneName"),
+            "mercado_inicio": tp.get("start"), "mercado_cierre": tp.get("end"),
+            "pre_inicio": tp_pre.get("start"), "pre_cierre": tp_pre.get("end"),
+            "post_inicio": tp_post.get("start"), "post_cierre": tp_post.get("end")}
     return {"nombre": m.get("longName") or m.get("shortName") or simbolo, "moneda": m.get("currency") or "",
             "bolsa": m.get("fullExchangeName") or m.get("exchangeName") or "",
             "tipo": TIPOS.get(m.get("instrumentType"), m.get("instrumentType") or ""), "meta": meta, "serie": serie}
+
+
+_DESCARGAR_BASE = _descargar
+
+
+def _descargar_lote(simbolos):
+    """Consulta en bloques de hasta 80 símbolos vía `/v7/finance/quote` (trae regular + pre/post-mercado)."""
+    out = {}
+    xs = [s for s in dict.fromkeys(simbolos) if s]
+    if not xs:
+        return out
+    for i in range(0, len(xs), LOTE_YAHOO):
+        trozo = xs[i:i + LOTE_YAHOO]
+        for intento in range(2):
+            crumb, cookie = _yahoo_crumb(forzar=intento > 0)
+            url = f"{YAHOO}/v7/finance/quote?" + urllib.parse.urlencode({"symbols": ",".join(trozo), "crumb": crumb})
+            try:
+                datos = json.loads(_yahoo_get(url, 12, intentos=2, extra_headers={"Cookie": cookie} if cookie else None))
+                break
+            except urllib.error.HTTPError as e:
+                if e.code in (401, 403) and intento == 0:
+                    continue
+                raise
+        for q in (datos.get("quoteResponse") or {}).get("result") or []:
+            sim = q.get("symbol")
+            if sim:
+                out[sim] = q
+    return out
+
+
+def _fecha_local(ts, zona):
+    if zona:
+        try:
+            return datetime.fromtimestamp(ts, ZoneInfo(zona)).date()
+        except Exception:
+            pass
+    return datetime.fromtimestamp(ts, timezone.utc).date()
+
+
+def _actualizar_vela_lote(serie_prev, q):
+    """Actualiza la vela diaria de hoy (o agrega la nueva sesión) con los datos OHLCV de `/v7/finance/quote`."""
+    serie = [list(x) for x in (serie_prev or [])]
+    p = q.get("regularMarketPrice")
+    ts = q.get("regularMarketTime")
+    if p is None or not ts:
+        return serie[-520:]
+    zona = q.get("exchangeTimezoneName")
+    h = q.get("regularMarketDayHigh")
+    l = q.get("regularMarketDayLow")
+    o = q.get("regularMarketOpen")
+    v = q.get("regularMarketVolume")
+    c = round(float(p), 4)
+    o_r = round(float(o), 4) if o is not None else None
+    if serie and _fecha_local(serie[-1][0], zona) == _fecha_local(ts, zona):
+        prev = serie[-1]
+        serie[-1] = [prev[0], c, h if h is not None else prev[2], l if l is not None else prev[3],
+                     v if v is not None else prev[4], o_r if o_r is not None else (prev[5] if len(prev) > 5 else None)]
+    elif not serie or _fecha_local(ts, zona) > _fecha_local(serie[-1][0], zona):
+        serie.append([int(ts), c, h if h is not None else c, l if l is not None else c, v, o_r if o_r is not None else c])
+    return serie[-520:]
+
+
+def _meta_desde_lote(meta_prev, q, ahora):
+    """Combina el quote en lote (incluyendo pre/post-mercado) sobre `meta_prev` conservando dividendos y horarios."""
+    meta = dict(meta_prev or {})
+    p = q.get("regularMarketPrice")
+    if p is not None:
+        meta["precio"] = p
+    if q.get("regularMarketPreviousClose") is not None:
+        meta["previo"] = q["regularMarketPreviousClose"]
+    if q.get("regularMarketChangePercent") is not None:
+        meta["cambio"] = q["regularMarketChangePercent"]
+    elif meta.get("precio") and meta.get("previo"):
+        meta["cambio"] = (meta["precio"] / meta["previo"] - 1) * 100
+    for k_dst, k_src in (("hora", "regularMarketTime"), ("max52", "fiftyTwoWeekHigh"), ("min52", "fiftyTwoWeekLow"),
+                         ("max_dia", "regularMarketDayHigh"), ("min_dia", "regularMarketDayLow"),
+                         ("volumen", "regularMarketVolume"), ("zona", "exchangeTimezoneName"),
+                         ("estado_yahoo", "marketState"),
+                         ("pre_precio", "preMarketPrice"), ("pre_cambio", "preMarketChangePercent"), ("pre_hora", "preMarketTime"),
+                         ("post_precio", "postMarketPrice"), ("post_cambio", "postMarketChangePercent"), ("post_hora", "postMarketTime")):
+        if k_src in q and q[k_src] is not None:
+            meta[k_dst] = q[k_src]
+        elif k_dst in ("pre_precio", "pre_cambio", "pre_hora", "post_precio", "post_cambio", "post_hora") and k_src in q:
+            meta[k_dst] = None
+    if meta.get("dividendos") is None:
+        meta["dividendos"] = []
+    meta["serie_completa"] = meta.get("serie_completa") or ahora
+    return meta
+
+
+def _fusionar_serie(previa, nueva):
+    """Mezcla velas recientes (5 d) sobre la historia de 2 años sin duplicar timestamps ni perder sesiones."""
+    por_ts = {x[0]: x for x in (previa or [])}
+    for x in (nueva or []):
+        por_ts[x[0]] = x
+    return [por_ts[ts] for ts in sorted(por_ts)][-520:]
+
+
+def estado_mercado(meta, ahora=None):
+    """Indica si la sesión está en pre, abierto, post o cerrado según `currentTradingPeriod` y `estado_yahoo`."""
+    if not meta:
+        return None
+    ahora = ahora or time.time()
+    ini, fin = meta.get("mercado_inicio"), meta.get("mercado_cierre")
+    pre_ini, pre_fin = meta.get("pre_inicio"), meta.get("pre_cierre")
+    post_ini, post_fin = meta.get("post_inicio"), meta.get("post_cierre")
+    zona = meta.get("zona")
+    if ini and fin and (fin - ini) >= 82800:   # activos de 24 h (cripto o divisas continuas)
+        return "abierto"
+    if zona:
+        try:
+            if datetime.fromtimestamp(ahora, ZoneInfo(zona)).weekday() >= 5:
+                return "cerrado"
+        except Exception:
+            pass
+    if ini and fin:
+        if ini <= ahora <= fin:
+            return "abierto"
+        if pre_ini and pre_fin and pre_ini < pre_fin and pre_ini <= ahora < ini:
+            return "pre"
+        if post_ini and post_fin and post_ini < post_fin and fin < ahora <= post_fin:
+            return "post"
+        if ahora < (pre_ini or ini) or (ahora - (post_fin or fin)) < 12 * 3600:
+            return "cerrado"
+    ey = (meta.get("estado_yahoo") or "").upper()
+    if ey == "REGULAR":
+        return "abierto"
+    if ey == "PRE":
+        return "pre"
+    if ey == "POST":
+        return "post"
+    if ey in ("CLOSED", "POSTPOST", "PREPRE"):
+        return "cerrado"
+    return None
+
+
+def _edad_maxima(meta, actualizado, base_edad, ahora=None):
+    """Extiende la vigencia de caché si la bolsa ya cerró hoy (o en fin de semana) y ya tenemos el cierre."""
+    if base_edad <= 0 or not actualizado or not meta:
+        return base_edad
+    ahora = ahora or time.time()
+    ini, fin = meta.get("mercado_inicio"), meta.get("mercado_cierre")
+    if not ini or not fin or (fin - ini) >= 82800:
+        return base_edad
+    est = estado_mercado(meta, ahora)
+    if est in ("abierto", "pre", "post"):
+        return base_edad
+    cierre_ref = max(fin, meta.get("post_cierre") or 0)
+    if est == "cerrado" and actualizado >= cierre_ref:
+        zona = meta.get("zona")
+        if zona:
+            try:
+                if datetime.fromtimestamp(ahora, ZoneInfo(zona)).weekday() >= 5:
+                    return max(base_edad, COTIZACION_FINDE)
+            except Exception:
+                pass
+        if (ahora - cierre_ref) < 12 * 3600:
+            return max(base_edad, COTIZACION_CERRADO)
+    inicio_ref = min(ini, meta.get("pre_inicio") or ini)
+    if est == "cerrado" and ahora < inicio_ref and (inicio_ref - ahora) > 1800 and (ahora - actualizado) < 1800:
+        return max(base_edad, 1800)
+    return base_edad
 
 
 def info(simbolo):
@@ -181,34 +459,213 @@ def info(simbolo):
     return r
 
 
-def cotizar(simbolos, max_edad=COTIZACION_VIGENTE):
-    """Actualiza (en paralelo) los símbolos cuyos precios tienen más de `max_edad` s. Devuelve {símbolo: error}."""
-    viejos = []
+def _plan_cotizar(simbolos, max_edad=COTIZACION_VIGENTE, forzar=False, ahora=None):
+    """Determina qué símbolos necesitan descarga y si basta el rango incremental de 5 días o el completo de 2 años."""
+    ahora = ahora or time.time()
+    viejos, cache = [], {}
     for s in dict.fromkeys(simbolos):
-        r = fila("SELECT actualizado FROM accion_info WHERE simbolo=?", (s,))
-        if not r or not r["actualizado"] or time.time() - r["actualizado"] > max_edad:
+        r = fila("SELECT actualizado, meta, serie FROM accion_info WHERE simbolo=?", (s,))
+        meta_prev = json.loads(r["meta"]) if r and r.get("meta") else {}
+        serie_prev = json.loads(r["serie"]) if r and r.get("serie") else []
+        act = (r["actualizado"] if r else 0) or 0
+        edad_tope = 0 if forzar else _edad_maxima(meta_prev, act, max_edad, ahora)
+        if not r or not act or (ahora - act) > edad_tope:
+            completa_ts = meta_prev.get("serie_completa") or 0
+            reciente = len(serie_prev) >= 20 and meta_prev.get("dividendos") is not None and (ahora - completa_ts) < 86400
             viejos.append(s)
+            cache[s] = ("5d", meta_prev, serie_prev) if reciente else ("2y", meta_prev, serie_prev)
+    return viejos, cache
+
+
+def necesita_cotizar(simbolos, max_edad=COTIZACION_VIGENTE, forzar=False):
+    return _plan_cotizar(simbolos, max_edad=max_edad, forzar=forzar)[0]
+
+
+def cotizar(simbolos, max_edad=COTIZACION_VIGENTE, forzar=False, progreso_cb=None):
+    """Actualiza (en paralelo, sin duplicar descargas en vuelo) los símbolos vencidos. Devuelve {símbolo: error}.
+    Si la historia de 2 años tiene menos de 24 h, descarga solo 5 días para ahorrar ancho de banda y evitar bloqueos."""
+    ahora = time.time()
+    viejos, cache = _plan_cotizar(simbolos, max_edad=max_edad, forzar=forzar, ahora=ahora)
     errores = {}
     if not viejos:
         return errores
 
+    mios, ajenos = [], []
+    with _vuelo_lock:
+        for s in viejos:
+            ev = _en_vuelo.get(s)
+            if ev is not None:
+                ajenos.append((s, ev))
+            else:
+                ev = threading.Event()
+                _en_vuelo[s] = ev
+                mios.append((s, ev))
+
     def uno(s):
+        rango, _, _ = cache[s]
         try:
-            return s, _descargar(s)
+            return s, rango, _descargar(s, rango)
         except Exception as e:
-            return s, e
-    with ThreadPoolExecutor(6) as ex:
-        for s, d in ex.map(uno, viejos):
-            if isinstance(d, Exception):
-                errores[s] = f"{type(d).__name__}: {d}"
-                continue
-            ejecutar("""INSERT INTO accion_info(simbolo,nombre,moneda,bolsa,tipo,meta,serie,actualizado)
-                        VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(simbolo) DO UPDATE SET nombre=excluded.nombre,
-                        moneda=excluded.moneda, bolsa=excluded.bolsa, tipo=excluded.tipo, meta=excluded.meta,
-                        serie=excluded.serie, actualizado=excluded.actualizado""",
-                     (s, d["nombre"], d["moneda"], d["bolsa"], d["tipo"], json.dumps(d["meta"]),
-                      json.dumps(d["serie"]), time.time()))
+            return s, rango, e
+
+    hechas = 0
+    if mios:
+        total_mios = len(mios)
+        por_ev = {s: ev for s, ev in mios}
+        usar_lote = _descargar is _DESCARGAR_BASE
+        lote_5d = [s for s, _ in mios if usar_lote and cache[s][0] == "5d"]
+        individuales = [(s, ev) for s, ev in mios if not (usar_lote and cache[s][0] == "5d")]
+        try:
+            if lote_5d:
+                try:
+                    quotes = _descargar_lote(lote_5d)
+                except Exception:
+                    quotes = {}
+                for s in lote_5d:
+                    q = quotes.get(s)
+                    if not q or q.get("regularMarketPrice") is None:
+                        individuales.append((s, por_ev[s]))
+                        continue
+                    _, meta_prev, serie_prev = cache[s]
+                    meta = _meta_desde_lote(meta_prev, q, ahora)
+                    serie = _actualizar_vela_lote(serie_prev, q)
+                    nombre = q.get("longName") or q.get("shortName") or s
+                    moneda = q.get("currency") or ""
+                    bolsa = q.get("fullExchangeName") or q.get("exchangeName") or ""
+                    tipo = TIPOS.get(q.get("quoteType"), q.get("quoteType") or "")
+                    ejecutar("""INSERT INTO accion_info(simbolo,nombre,moneda,bolsa,tipo,meta,serie,actualizado)
+                                VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(simbolo) DO UPDATE SET nombre=excluded.nombre,
+                                moneda=excluded.moneda, bolsa=excluded.bolsa, tipo=excluded.tipo, meta=excluded.meta,
+                                serie=excluded.serie, actualizado=excluded.actualizado""",
+                             (s, nombre, moneda, bolsa, tipo, json.dumps(meta), json.dumps(serie), time.time()))
+                    _errores_recientes.pop(s, None)
+                    ev = por_ev[s]
+                    with _vuelo_lock:
+                        _en_vuelo.pop(s, None)
+                    ev.set()
+                    hechas += 1
+                    if progreso_cb:
+                        progreso_cb(hechas, total_mios, s)
+
+            ok_2y = []
+            if individuales:
+                with ThreadPoolExecutor(min(6, len(individuales))) as ex:
+                    futs = {ex.submit(uno, s): (s, ev) for s, ev in individuales}
+                    for fut in as_completed(futs):
+                        s, ev = futs[fut]
+                        try:
+                            _, rango, d = fut.result()
+                        except Exception as e:
+                            d = e
+                            rango = cache[s][0]
+                        try:
+                            if isinstance(d, Exception):
+                                msg = f"{type(d).__name__}: {d}"
+                                errores[s] = msg
+                                _errores_recientes[s] = (time.time(), msg)
+                            else:
+                                _, meta_prev, serie_prev = cache[s]
+                                meta, serie = d["meta"], d["serie"]
+                                if rango == "5d":
+                                    serie = _fusionar_serie(serie_prev, serie)
+                                    meta["dividendos"] = meta_prev.get("dividendos") or []
+                                    meta["serie_completa"] = meta_prev.get("serie_completa") or ahora
+                                    if not meta.get("previo") and len(serie) >= 2:
+                                        meta["previo"] = serie[-2][1]
+                                else:
+                                    meta["serie_completa"] = ahora
+                                    ok_2y.append((s, meta))
+                                ejecutar("""INSERT INTO accion_info(simbolo,nombre,moneda,bolsa,tipo,meta,serie,actualizado)
+                                            VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(simbolo) DO UPDATE SET nombre=excluded.nombre,
+                                            moneda=excluded.moneda, bolsa=excluded.bolsa, tipo=excluded.tipo, meta=excluded.meta,
+                                            serie=excluded.serie, actualizado=excluded.actualizado""",
+                                         (s, d["nombre"], d["moneda"], d["bolsa"], d["tipo"], json.dumps(meta),
+                                          json.dumps(serie), time.time()))
+                                _errores_recientes.pop(s, None)
+                        finally:
+                            with _vuelo_lock:
+                                _en_vuelo.pop(s, None)
+                            ev.set()
+                            hechas += 1
+                            if progreso_cb:
+                                progreso_cb(hechas, total_mios, s)
+            if ok_2y and usar_lote:
+                try:
+                    quotes = _descargar_lote([s for s, _ in ok_2y])
+                    for s, meta_2y in ok_2y:
+                        if s in quotes:
+                            meta_e = _meta_desde_lote(meta_2y, quotes[s], ahora)
+                            ejecutar("UPDATE accion_info SET meta=? WHERE simbolo=?", (json.dumps(meta_e), s))
+                except Exception:
+                    pass
+        finally:
+            with _vuelo_lock:
+                for s, ev in mios:
+                    if _en_vuelo.get(s) is ev:
+                        _en_vuelo.pop(s, None)
+                    ev.set()
+
+    for s, ev in ajenos:
+        ev.wait(timeout=20)
+        err = _errores_recientes.get(s)
+        if err and time.time() - err[0] < 60:
+            errores[s] = err[1]
     return errores
+
+
+def estado_refresco(usuario):
+    with _refresco_lock:
+        st = dict(_refrescos.get(usuario) or {})
+    return {"corriendo": bool(st.get("corriendo")), "total": st.get("total", 0),
+            "hechas": st.get("hechas", 0), "errores": len(st.get("errores") or {}),
+            "cooldown": max(0, round(REFRESCO_COOLDOWN - (time.time() - (st.get("forzado_ts") or 0))))}
+
+
+def refrescar_async(usuario, simbolos, max_edad=COTIZACION_VIGENTE, forzar=False, al_terminar=None):
+    """Lanza la actualización de precios en segundo plano sin bloquear la respuesta HTTP."""
+    ahora = time.time()
+    with _refresco_lock:
+        act = _refrescos.get(usuario) or {}
+        if act.get("corriendo"):
+            return {"corriendo": True, "total": act.get("total", 0), "hechas": act.get("hechas", 0), "omitido": True}
+        if forzar and ahora - (act.get("forzado_ts") or 0) < REFRESCO_COOLDOWN:
+            return {"corriendo": False, "total": 0, "hechas": 0, "omitido": True,
+                    "cooldown": round(REFRESCO_COOLDOWN - (ahora - act["forzado_ts"]))}
+
+    pend = necesita_cotizar(simbolos, max_edad=max_edad, forzar=forzar)
+    if not pend:
+        return {"corriendo": False, "total": 0, "hechas": 0}
+
+    with _refresco_lock:
+        act = _refrescos.get(usuario) or {}
+        if act.get("corriendo"):
+            return {"corriendo": True, "total": act.get("total", 0), "hechas": act.get("hechas", 0), "omitido": True}
+        _refrescos[usuario] = {"corriendo": True, "total": len(pend), "hechas": 0,
+                               "forzado_ts": ahora if forzar else (act.get("forzado_ts") or 0),
+                               "errores": {}}
+
+    def prog(hechas, total, _s):
+        with _refresco_lock:
+            if usuario in _refrescos:
+                _refrescos[usuario]["hechas"] = hechas
+                _refrescos[usuario]["total"] = total
+
+    def correr():
+        errs = {}
+        try:
+            errs = cotizar(pend, max_edad=max_edad, forzar=forzar, progreso_cb=prog)
+            if al_terminar:
+                al_terminar()
+        except Exception:
+            pass
+        finally:
+            with _refresco_lock:
+                prev = _refrescos.get(usuario) or {}
+                _refrescos[usuario] = {"corriendo": False, "total": len(pend), "hechas": prev.get("hechas", len(pend)),
+                                       "forzado_ts": prev.get("forzado_ts", 0), "errores": errs, "fin": time.time()}
+
+    threading.Thread(target=correr, daemon=True).start()
+    return {"corriendo": True, "total": len(pend), "hechas": 0}
 
 
 def completar_sector(simbolo):
@@ -218,8 +675,75 @@ def completar_sector(simbolo):
         return
     x = next((x for x in buscar(simbolo) if x["simbolo"].upper() == simbolo.upper()), None)
     if x:
+        sec = normalizar_sector(x["sector"], simbolo) or "-"
         ejecutar("UPDATE accion_info SET sector=?, industria=? WHERE simbolo=?",
-                 (x["sector"] or "-", x["industria"], simbolo))
+                 (sec, x["industria"], simbolo))
+
+
+SECTORES_ESTANDAR = (
+    "Servicios públicos",
+    "Industria",
+    "Tecnología",
+    "Energía",
+    "Servicios financieros",
+    "Materiales básicos",
+    "Consumo discrecional",
+    "Consumo básico",
+    "Salud",
+    "Servicios de comunicación",
+    "Bienes raíces",
+    "ETF / Índice",
+)
+
+_SECTOR_ALIAS = {
+    "utilities": "Servicios públicos",
+    "servicios publicos": "Servicios públicos",
+    "servicios públicos": "Servicios públicos",
+    "industrials": "Industria",
+    "industria": "Industria",
+    "productos industriales": "Industria",
+    "energy": "Energía",
+    "energia": "Energía",
+    "energía": "Energía",
+    "technology": "Tecnología",
+    "tecnologia": "Tecnología",
+    "tecnología": "Tecnología",
+    "financial services": "Servicios financieros",
+    "servicios financieros": "Servicios financieros",
+    "basic materials": "Materiales básicos",
+    "materiales basicos": "Materiales básicos",
+    "materiales básicos": "Materiales básicos",
+    "consumer cyclical": "Consumo discrecional",
+    "consumo discrecional": "Consumo discrecional",
+    "consumer defensive": "Consumo básico",
+    "consumo basico": "Consumo básico",
+    "consumo básico": "Consumo básico",
+    "healthcare": "Salud",
+    "salud": "Salud",
+    "communication services": "Servicios de comunicación",
+    "servicios de comunicacion": "Servicios de comunicación",
+    "servicios de comunicación": "Servicios de comunicación",
+    "real estate": "Bienes raíces",
+    "bienes raices": "Bienes raíces",
+    "bienes raíces": "Bienes raíces",
+    "etf / indice": "ETF / Índice",
+    "etf / índice": "ETF / Índice",
+}
+
+
+def normalizar_sector(sector, simbolo=None, tipo=None):
+    """Unifica nombres de sector en español (p. ej. `Utilities` -> `Servicios públicos`, `Industrials` -> `Industria`)."""
+    txt = str(sector or "").strip()
+    if txt and txt != "-":
+        clave = txt.lower()
+        if clave in _SECTOR_ALIAS:
+            return _SECTOR_ALIAS[clave]
+        return txt[:60]
+    if simbolo:
+        sub = _energia.FUENTE_DE.get(simbolo)
+        if sub and (tipo in (None, "", "acción")):
+            return "Industria" if sub == "equipos" else "Servicios públicos"
+    return ""
 
 
 # ------------------------------------------------------------ indicadores
@@ -633,6 +1157,58 @@ def actualizar_noticias(simbolo, forzar=False):
     return {"nuevas": nuevas, "errores": errores}
 
 
+_noticias_lock = threading.Lock()
+_noticias_lote = {}
+
+
+def estado_noticias_lote(usuario):
+    with _noticias_lock:
+        d = _noticias_lote.get(usuario)
+        return dict(d) if d else {"corriendo": False, "hechas": 0, "total": 0, "actual": "", "nuevas": 0, "errores": 0, "fin": None}
+
+
+def actualizar_noticias_lote(usuario, simbolos=None, forzar=True):
+    """Descarga en segundo plano las noticias de las acciones vigiladas (lista principal por defecto) sin usar IA."""
+    with _noticias_lock:
+        actual = _noticias_lote.get(usuario)
+        if actual and actual.get("corriendo"):
+            return {"en_curso": True, **actual}
+        if simbolos is None:
+            vig = lista(usuario)
+            simbolos = [r["simbolo"] for r in vig if not r["grupo"]] or [r["simbolo"] for r in vig]
+        simbolos = list(dict.fromkeys(simbolos))
+        estado = {"corriendo": bool(simbolos), "hechas": 0, "total": len(simbolos), "actual": simbolos[0] if simbolos else "",
+                  "nuevas": 0, "errores": 0, "fin": None if simbolos else time.time()}
+        _noticias_lote[usuario] = estado
+    if not simbolos:
+        return {"en_curso": False, **estado}
+
+    def correr():
+        try:
+            for idx, s in enumerate(simbolos):
+                with _noticias_lock:
+                    _noticias_lote[usuario]["actual"] = s
+                try:
+                    r = actualizar_noticias(s, forzar=forzar)
+                    nuevas = int(r.get("nuevas") or 0)
+                    err = len(r.get("errores") or [])
+                except Exception:
+                    nuevas, err = 0, 1
+                with _noticias_lock:
+                    st = _noticias_lote[usuario]
+                    st["hechas"] = idx + 1
+                    st["nuevas"] += nuevas
+                    st["errores"] += err
+        finally:
+            with _noticias_lock:
+                st = _noticias_lote[usuario]
+                st["corriendo"] = False
+                st["actual"] = ""
+                st["fin"] = time.time()
+    threading.Thread(target=correr, daemon=True).start()
+    return {"en_curso": False, **estado_noticias_lote(usuario)}
+
+
 def noticias(simbolo, dias=DIAS_NOTICIAS, limite=200):
     out = filas("""SELECT id, url, titulo, resumen, fuente, publicada, relacion, via, analisis FROM accion_noticia
                    WHERE simbolo=? AND publicada>? ORDER BY publicada DESC LIMIT ?""",
@@ -699,16 +1275,28 @@ ESQUEMA_CLASIFICAR = {"type": "object", "properties": {"noticias": {"type": "arr
     "required": ["i", "relevante", "relacion", "via", "impacto", "plazo", "resumen"]}}}, "required": ["noticias"]}
 
 
-def clasificar(ctx, simbolo, i, tandas=2):
+def clasificar(ctx, simbolo, i, tandas=3):
     """La IA lee cada noticia nueva una vez (se guarda: sirve para todas las personas que siguen el símbolo), en
-    tandas de 30 (las directas y las más recientes primero)."""
-    return sum(_clasificar_tanda(ctx, simbolo, i) for _ in range(tandas))
+    tandas de 12 (las directas y las más recientes primero) para evitar truncar el JSON."""
+    total = 0
+    for _ in range(tandas):
+        try:
+            n = _clasificar_tanda(ctx, simbolo, i, 12)
+        except ValueError:
+            try:
+                n = _clasificar_tanda(ctx, simbolo, i, 6)
+            except ValueError:
+                break
+        total += n
+        if n == 0:
+            break
+    return total
 
 
-def _clasificar_tanda(ctx, simbolo, i):
+def _clasificar_tanda(ctx, simbolo, i, limite=12):
     pend = filas("""SELECT id, titulo, resumen, fuente, relacion, via FROM accion_noticia WHERE simbolo=?
-                    AND analisis IS NULL AND publicada>? ORDER BY relacion='directa' DESC, publicada DESC LIMIT 30""",
-                 (simbolo, time.time() - DIAS_NOTICIAS * 86400))
+                    AND analisis IS NULL AND publicada>? ORDER BY relacion='directa' DESC, publicada DESC LIMIT ?""",
+                 (simbolo, time.time() - DIAS_NOTICIAS * 86400, limite))
     if not pend:
         return 0
     ctx.fase(f"Leyendo {len(pend)} noticias de {simbolo}")
@@ -737,12 +1325,12 @@ def _clasificar_tanda(ctx, simbolo, i):
 ESQUEMA_PRONOSTICO = {"type": "object", "properties": {
     "resumen": {"type": "string"},
     "sesgo": {"type": "string", "enum": ["alcista", "bajista", "neutral"]},
-    "p_sube": {"type": "number", "minimum": 1, "maximum": 99},
+    "p_sube": {"type": "number", "minimum": 0, "maximum": 100},
     "escenarios": {"type": "array", "minItems": 4, "maxItems": 6, "items": {"type": "object", "properties": {
         "titulo": {"type": "string"}, "que_pasaria": {"type": "string"},
         "direccion": {"type": "string", "enum": ["sube", "baja", "lateral"]},
         "caso": {"type": "string", "enum": [b[0] for b in BANDAS]},
-        "probabilidad": {"type": "integer", "minimum": 1, "maximum": 99},
+        "probabilidad": {"type": "integer", "minimum": 0, "maximum": 100},
         "por_que": {"type": "string"}, "noticias": {"type": "array", "maxItems": 5, "items": {"type": "integer"}},
         "confirma": {"type": "string"}, "descarta": {"type": "string"}},
         "required": ["titulo", "que_pasaria", "direccion", "caso", "probabilidad", "por_que", "noticias", "confirma",
@@ -760,6 +1348,29 @@ ESQUEMA_PRONOSTICO = {"type": "object", "properties": {
 
 def _fmt(x, d=1):
     return "?" if x is None else f"{x:+.{d}f} %"
+
+
+def _sanear_pronostico(dato):
+    """Acota probabilidades dentro de los rangos del esquema y filtra escenarios/referencias malformados."""
+    if not isinstance(dato, dict):
+        return dato
+    out = dict(dato)
+    if isinstance(out.get("p_sube"), (int, float)) and not isinstance(out.get("p_sube"), bool):
+        out["p_sube"] = max(1, min(99, int(round(out["p_sube"]))))
+    if isinstance(out.get("escenarios"), list):
+        es = []
+        for e in out["escenarios"]:
+            if not isinstance(e, dict):
+                continue
+            ne = dict(e)
+            if isinstance(ne.get("probabilidad"), (int, float)) and not isinstance(ne.get("probabilidad"), bool):
+                ne["probabilidad"] = max(0, min(100, int(round(ne["probabilidad"]))))
+            if isinstance(ne.get("noticias"), list):
+                ne["noticias"] = [x for x in ne["noticias"] if isinstance(x, int) and not isinstance(x, bool)][:5]
+            es.append(ne)
+        if len(es) >= 4:
+            out["escenarios"] = es[:6]
+    return out
 
 
 def pronosticar(ctx, usuario, simbolo, dias=30, p_usuario=None):
@@ -827,7 +1438,8 @@ def pronosticar(ctx, usuario, simbolo, dias=30, p_usuario=None):
     ctx.fase(f"Pronosticando {simbolo} a {dias} días")
     r = ctx.chat([{"role": "system", "content": "Eres analista financiero cuantitativo, prudente y calibrado. "
                                                 "Respondes en español."},
-                  {"role": "user", "content": prompt}], max_tokens=3500, temperatura=0.3, esquema=ESQUEMA_PRONOSTICO)
+                  {"role": "user", "content": prompt}], max_tokens=3500, temperatura=0.3,
+                 esquema=ESQUEMA_PRONOSTICO, sanear=_sanear_pronostico)
     margen, motivo_margen = margen_ia(usuario, simbolo)
     p = max(base["p_sube"] - margen, min(base["p_sube"] + margen, r["p_sube"]))
     p = max(5, min(95, p))
@@ -854,21 +1466,25 @@ def pronosticar(ctx, usuario, simbolo, dias=30, p_usuario=None):
 
 
 def margen_ia(usuario, simbolo):
-    """Cuánto puede alejarse la IA de la tasa base (puntos). Empieza en 20; con 5+ pronósticos cerrados de esta acción
-    se ajusta a su historial: si la IA lo hizo peor que la estadística sola, se acerca a ella (10 o 5); si lo hizo
-    claramente mejor, gana algo de margen (25). Así el pronóstico aprende de sus errores."""
-    rs = []
-    for r in filas("""SELECT p_sube, datos, resultado FROM accion_pronostico WHERE usuario=? AND simbolo=?
-                      AND resultado IS NOT NULL ORDER BY creado DESC LIMIT 30""", (usuario, simbolo)):
+    """Cuánto puede alejarse la IA de la tasa base (puntos). Empieza en 20; con 5+ semanas distintas con pronósticos
+    cerrados de esta acción se ajusta a su historial (agrupa por semana para no sobrecontar ventanas diarias solapadas):
+    si la IA lo hizo peor que la estadística sola, se acerca a ella (10 o 5); si lo hizo claramente mejor, gana margen (25)."""
+    por_sem = {}
+    for r in filas("""SELECT creado, p_sube, datos, resultado FROM accion_pronostico WHERE usuario=? AND simbolo=?
+                      AND resultado IS NOT NULL ORDER BY creado DESC LIMIT 120""", (usuario, simbolo)):
         res, d = json.loads(r["resultado"]), json.loads(r["datos"] or "{}")
         base = ((d.get("base") or {}).get("p_sube") or 50) / 100
-        rs.append((res["brier"], (base - res["subio"]) ** 2))
+        sem = int((r["creado"] or 0) // (7 * 86400))
+        por_sem.setdefault(sem, []).append((res["brier"], (base - res["subio"]) ** 2))
+        if len(por_sem) >= 30:
+            break
+    rs = [(sum(x for x, _ in xs) / len(xs), sum(y for _, y in xs) / len(xs)) for xs in por_sem.values()]
     if len(rs) < 5:
-        return 20, f"de fábrica (±20; se ajusta con 5 pronósticos cerrados, van {len(rs)})"
+        return 20, f"de fábrica (±20; se ajusta con 5 semanas cerradas, van {len(rs)})"
     b_ia, b_base = sum(x for x, _ in rs) / len(rs), sum(y for _, y in rs) / len(rs)
     habilidad = 1 - b_ia / b_base if b_base else 0
     m = 25 if habilidad > 0.1 else 20 if habilidad >= 0 else 10 if habilidad > -0.15 else 5
-    return m, (f"±{m}: en {len(rs)} pronósticos cerrados la IA {'superó' if habilidad > 0 else 'no superó'} a la "
+    return m, (f"±{m}: en {len(rs)} semanas cerradas la IA {'superó' if habilidad > 0 else 'no superó'} a la "
                f"estadística sola (Brier {b_ia:.3f} vs {b_base:.3f})")
 
 
@@ -895,16 +1511,26 @@ def temas_para(usuario, textos, n=6):
 
 
 # ------------------------------------------------------------------ cartera
-def _tasa(moneda, a="COP"):
+def _par_divisa(moneda, a="COP"):
     if not moneda or moneda == a:
+        return None, 1.0
+    if moneda == "GBp":   # peniques de Londres: Yahoo cotiza el par en libras esterlinas (GBP)
+        return f"GBP{a}=X", 0.01
+    return f"{moneda}{a}=X", 1.0
+
+
+def _tasa(moneda, a="COP", refrescar=True):
+    par, factor = _par_divisa(moneda, a)
+    if not par:
         return 1.0
-    par = f"{moneda}{a}=X"
-    cotizar([par], 3600)
+    if refrescar:
+        cotizar([par], 3600)
     i = info(par)
-    return ((i or {}).get("meta") or {}).get("precio")
+    p = ((i or {}).get("meta") or {}).get("precio")
+    return p * factor if p is not None else None
 
 
-def cartera(usuario, moneda="COP"):
+def cartera(usuario, moneda="COP", refrescar=True):
     """💼 Lo que tiene la persona (acciones con cantidad): valor, ganancia, pesos por sector y por moneda, y el riesgo
     del conjunto (volatilidad de la cartera frente a la de cada acción: lo que la diversificación le ahorra)."""
     pos = [v for v in lista(usuario) if v.get("cantidad")]
@@ -914,15 +1540,16 @@ def cartera(usuario, moneda="COP"):
     for v in pos:
         i = info(v["simbolo"]) or {}
         m = i.get("meta") or {}
-        tasa = _tasa(i.get("moneda"), moneda)
+        tasa = _tasa(i.get("moneda"), moneda, refrescar=refrescar)
         precio = m.get("precio")
         if precio is None or tasa is None:
             continue
         valor = precio * v["cantidad"] * tasa
         costo = (v["precio_compra"] or precio) * v["cantidad"] * tasa
         ind = indicadores(i) or {}
+        sec = v.get("sector_usuario") or normalizar_sector(i.get("sector"), v["simbolo"], i.get("tipo")) or "Sin sector"
         filas_.append({"simbolo": v["simbolo"], "nombre": i.get("nombre"), "moneda": i.get("moneda"),
-                       "sector": (i.get("sector") or "").replace("-", "") or "Sin sector", "cantidad": v["cantidad"],
+                       "sector": sec, "cantidad": v["cantidad"],
                        "precio": precio, "precio_compra": v["precio_compra"], "valor": valor, "costo": costo,
                        "ganancia": valor - costo, "ganancia_pct": (valor / costo - 1) * 100 if costo else None,
                        "hoy": (m.get("cambio") or 0) / 100 * valor / (1 + (m.get("cambio") or 0) / 100),
@@ -935,17 +1562,51 @@ def cartera(usuario, moneda="COP"):
         f["peso"] = f["valor"] / total * 100
     agrupar = lambda k: sorted(({"nombre": n, "peso": sum(f["peso"] for f in filas_ if f[k] == n)}
                                 for n in {f[k] for f in filas_}), key=lambda x: -x["peso"])
-    # riesgo del conjunto: rendimientos diarios ponderados en los días comunes (último año; sin el efecto del dólar)
+    # riesgo del conjunto: rendimientos diarios ponderados sobre la misma ventana común (o por pares si hay festivos distintos)
     riesgo = None
     if len(filas_) >= 2:
         dias = sorted(set.intersection(*(set(series[f["simbolo"]]) for f in filas_)))[-253:]
-        if len(dias) > 30:
-            rc = [sum(f["peso"] / 100 * (series[f["simbolo"]][dias[k]] / series[f["simbolo"]][dias[k - 1]] - 1)
-                      for f in filas_) for k in range(1, len(dias))]
+        if len(dias) >= 20:
+            ret_por = {f["simbolo"]: [series[f["simbolo"]][dias[k]] / series[f["simbolo"]][dias[k - 1]] - 1
+                                      for k in range(1, len(dias))] for f in filas_}
+            rc = [sum(f["peso"] / 100 * ret_por[f["simbolo"]][k] for f in filas_) for k in range(len(dias) - 1)]
             vol_c = statistics.pstdev(rc) * math.sqrt(252) * 100
-            vol_s = sum(f["peso"] / 100 * (f["volatilidad"] or 0) for f in filas_)
+            vol_s = sum(f["peso"] / 100 * statistics.pstdev(ret_por[f["simbolo"]]) * math.sqrt(252) * 100 for f in filas_)
             riesgo = {"volatilidad": vol_c, "suma_individual": vol_s,
                       "ahorro": (1 - vol_c / vol_s) * 100 if vol_s else None, "dias": len(rc)}
+        else:
+            # Mercados con festivos distintos o un activo joven: covarianza por pares en días comunes
+            rets = {}
+            for f in filas_:
+                ds = sorted(series[f["simbolo"]])[-253:]
+                rets[f["simbolo"]] = {ds[k]: series[f["simbolo"]][ds[k]] / series[f["simbolo"]][ds[k - 1]] - 1
+                                      for k in range(1, len(ds))}
+            var_c = vol_s = 0.0
+            n_dias = 0
+            ok_pares = True
+            for f1 in filas_:
+                w1, r1 = f1["peso"] / 100, rets[f1["simbolo"]]
+                if len(r1) < 15:
+                    ok_pares = False
+                    break
+                vol_s += w1 * statistics.pstdev(r1.values()) * math.sqrt(252) * 100
+                for f2 in filas_:
+                    w2, r2 = f2["peso"] / 100, rets[f2["simbolo"]]
+                    com = sorted(set(r1) & set(r2))
+                    if len(com) < 15:
+                        ok_pares = False
+                        break
+                    n_dias = max(n_dias, len(com))
+                    v1, v2 = [r1[d] for d in com], [r2[d] for d in com]
+                    m1, m2 = statistics.fmean(v1), statistics.fmean(v2)
+                    cov = sum((x - m1) * (y - m2) for x, y in zip(v1, v2)) / len(com)
+                    var_c += w1 * w2 * cov
+                if not ok_pares:
+                    break
+            if ok_pares and var_c >= 0:
+                vol_c = math.sqrt(var_c * 252) * 100
+                riesgo = {"volatilidad": vol_c, "suma_individual": vol_s,
+                          "ahorro": (1 - vol_c / vol_s) * 100 if vol_s else None, "dias": n_dias}
     costo = sum(f["costo"] for f in filas_)
     mayor = max(filas_, key=lambda f: f["peso"])
     avisos = []
@@ -964,18 +1625,19 @@ def cartera(usuario, moneda="COP"):
 
 
 # ------------------------------------------------------- aprender del resultado
-def evaluar(usuario):
+def evaluar(usuario, refrescar=True):
     """Cierra los pronósticos vencidos con el precio real. Devuelve cuántos cerró."""
     vencidos = filas("""SELECT * FROM accion_pronostico WHERE usuario=? AND resultado IS NULL
                         AND creado + dias*86400 <= ?""", (usuario, time.time()))
     if not vencidos:
         return 0
-    cotizar({v["simbolo"] for v in vencidos}, 3600)
+    if refrescar:
+        cotizar({v["simbolo"] for v in vencidos}, 3600)
     hechos = 0
     for v in vencidos:
         i = info(v["simbolo"])
-        meta = v["creado"] + v["dias"] * 86400
-        final = next((x for x in (i or {}).get("serie") or [] if x[0] >= meta - 6 * 3600), None)
+        meta_dia = datetime.fromtimestamp(v["creado"] + v["dias"] * 86400).date()
+        final = next((x for x in (i or {}).get("serie") or [] if datetime.fromtimestamp(x[0]).date() >= meta_dia), None)
         if not final:
             continue
         subio = final[1] > v["precio"]
@@ -994,14 +1656,32 @@ def evaluar(usuario):
 
 
 def calibracion(usuario):
-    """¿Sirven los pronósticos? Brier medio (0 = perfecto, 0,25 = lanzar una moneda) de la IA y de la persona."""
-    rs = [json.loads(r["resultado"]) for r in filas(
-        "SELECT resultado FROM accion_pronostico WHERE usuario=? AND resultado IS NOT NULL", (usuario,))]
-    if not rs:
+    """¿Sirven los pronósticos? Brier medio (0 = perfecto, 0,25 = lanzar una moneda) de la IA, de la tasa base y de la persona."""
+    filas_ = filas("SELECT dias, datos, resultado FROM accion_pronostico WHERE usuario=? AND resultado IS NOT NULL", (usuario,))
+    if not filas_:
         return {"n": 0}
+    rs, b_base, por_h = [], [], {}
+    for row in filas_:
+        r = json.loads(row["resultado"])
+        d = json.loads(row["datos"] or "{}")
+        p_base = ((d.get("base") or {}).get("p_sube") or 50) / 100
+        bb = (p_base - r["subio"]) ** 2
+        b_base.append(bb)
+        rs.append(r)
+        h = str(row["dias"] or 30)
+        g = por_h.setdefault(h, {"n": 0, "aciertos": 0, "brier": 0.0, "brier_base": 0.0})
+        g["n"] += 1
+        g["aciertos"] += int(bool(r["acierto"]))
+        g["brier"] += r["brier"]
+        g["brier_base"] += bb
+    for g in por_h.values():
+        g["brier"] = round(g["brier"] / g["n"], 3)
+        g["brier_base"] = round(g["brier_base"] / g["n"], 3)
     out = {"n": len(rs), "aciertos": sum(r["acierto"] for r in rs),
            "brier": round(sum(r["brier"] for r in rs) / len(rs), 3),
-           "dentro_rango": round(100 * sum(r["dentro_rango"] for r in rs) / len(rs))}
+           "brier_base": round(sum(b_base) / len(b_base), 3),
+           "dentro_rango": round(100 * sum(r["dentro_rango"] for r in rs) / len(rs)),
+           "por_horizonte": por_h}
     tuyos = [r for r in rs if "brier_usuario" in r]
     if tuyos:
         out.update({"n_usuario": len(tuyos), "aciertos_usuario": sum(r["acierto_usuario"] for r in tuyos),
@@ -1031,8 +1711,8 @@ def simbolos_de(usuario):
 
 # ------------------------------------------------------------------ dividendos y cómo se ve la lista
 VISTA_OPCIONES = {
-    "agrupar": ("tema", "subtema", "dividendos", "sector", "pais", "moneda", "ninguno"),      # primer nivel
-    "subagrupar": ("subtema", "dividendos", "pais", "sector", "moneda", "ninguno"),            # segundo nivel
+    "agrupar": ("tema", "subtema", "dividendos", "colombia", "sector", "pais", "moneda", "ninguno"),      # primer nivel
+    "subagrupar": ("subtema", "dividendos", "colombia", "pais", "sector", "moneda", "ninguno"),            # segundo nivel
     "orden": ("manual", "dividendo", "cambio", "nombre"),
     "dividendo_meses": (12, 24),
     "abiertos": ("primero", "todos", "ninguno"),
@@ -1040,12 +1720,105 @@ VISTA_OPCIONES = {
 VISTA_BASE = {"agrupar": "tema", "subagrupar": "subtema", "orden": "manual", "dividendo_meses": 12,
               "abiertos": "primero", "mostrar_dividendo": True}
 
+# Valores extranjeros verificados en el Mercado Global Colombiano (MGC) de la bvc (sufijo CO estandarizado, feb-2026).
+MGC_BVC = {
+    "GEV": ("GEVCO", "GE Vernova Inc."),
+    "VOO": ("VOOCO", "Vanguard S&P 500 ETF"),
+    "CSPX": ("CSPXCO", "iShares Core S&P 500 UCITS ETF"),
+    "CSPX.L": ("CSPXCO", "iShares Core S&P 500 UCITS ETF"),
+    "NVDA": ("NVDACO", "NVIDIA Corp."),
+    "AAPL": ("AAPLCO", "Apple Inc."),
+    "AMZN": ("AMZNCO", "Amazon.com Inc."),
+    "GOOGL": ("GOOGLCO", "Alphabet Inc."),
+    "MSFT": ("MSFTCO", "Microsoft Corp."),
+    "TSLA": ("TSLACO", "Tesla Inc."),
+    "META": ("METACO", "Meta Platforms Inc."),
+    "NU": ("NUCO", "Nu Holdings Ltd."),
+    "PBR": ("PBRCO", "Petrobras"),
+}
+BROKERS_BVC = (
+    {"nombre": "trii", "entidad": "Acciones & Valores SCB", "moneda": "COP", "ruta": "BVC / MGC"},
+    {"nombre": "e-trading Bancolombia", "entidad": "Valores Bancolombia SCB", "moneda": "COP", "ruta": "BVC / MGC"},
+    {"nombre": "Corredores Davivienda", "entidad": "Davivienda Corredores SCB", "moneda": "COP", "ruta": "BVC / MGC"},
+    {"nombre": "Credicorp Capital", "entidad": "Credicorp Capital Colombia SCB", "moneda": "COP", "ruta": "BVC / MGC"},
+    {"nombre": "Casa de Bolsa", "entidad": "Casa de Bolsa SCB (Grupo Aval)", "moneda": "COP", "ruta": "BVC / MGC"},
+    {"nombre": "BTG Pactual", "entidad": "BTG Pactual Colombia SCB", "moneda": "COP", "ruta": "BVC / MGC"},
+)
+BROKERS_EEUU_CO = (
+    {"nombre": "trii (sección EE. UU.)", "entidad": "Alianza con Acciones & Valores SCB", "moneda": "USD",
+     "ruta": "NYSE / NASDAQ (permite fracciones)"},
+    {"nombre": "tyba", "entidad": "Credicorp Capital Colombia + Credicorp Capital LLC", "moneda": "USD",
+     "ruta": "NYSE / NASDAQ"},
+)
+
+
+def tiene_estrella(v, simbolo=None):
+    """Estrella explícita de la persona si la tocó (`estrella` 0/1); si nunca la tocó (`None`), hereda el núcleo."""
+    if not v:
+        return False
+    if v.get("estrella") is not None:
+        return bool(v["estrella"])
+    s = simbolo or v.get("simbolo")
+    fam = _familia_de(s)
+    return bool(fam and s in (fam.get("nucleo") or []))
+
+
+def alternar_estrella(usuario, simbolo, valor=None):
+    """Pone o quita la estrella (⭐) en una acción vigilada. Devuelve el nuevo estado booleano."""
+    v = fila("SELECT simbolo, estrella FROM accion_vigilada WHERE usuario=? AND simbolo=?", (usuario, simbolo))
+    if not v:
+        raise ValueError("esa acción no está en tu lista")
+    nuevo = (not tiene_estrella(v, simbolo)) if valor is None else bool(valor)
+    ejecutar("UPDATE accion_vigilada SET estrella=? WHERE usuario=? AND simbolo=?",
+             (1 if nuevo else 0, usuario, simbolo))
+    return nuevo
+
+
+def disponibilidad_colombia(simbolo, i=None):
+    """Indica si el activo se puede comprar desde Colombia con un broker local y por cuál ruta/moneda."""
+    s = (simbolo or "").strip().upper() if not (simbolo or "").startswith("^") else simbolo.strip()
+    tipo = (i or {}).get("tipo") or ""
+    if s.endswith(".CL"):
+        nemo = s[:-3]
+        return {"disponible": True, "modalidad": "bvc", "etiqueta": "🇨🇴 BVC (COP)", "corto": "🇨🇴 BVC",
+                "nemotecnico_co": nemo, "moneda_compra": "COP", "brokers": list(BROKERS_BVC),
+                "nota": f"Cotiza directamente en la Bolsa de Valores de Colombia como «{nemo}» en pesos colombianos (COP), con custodia Deceval y vigilancia Superfinanciera."}
+    if s in MGC_BVC:
+        nemo, _ = MGC_BVC[s]
+        brokers = list(BROKERS_BVC) + (list(BROKERS_EEUU_CO) if "." not in s else [])
+        extra = " También disponible en dólares por la ruta EE. UU. de trii o tyba." if "." not in s else ""
+        return {"disponible": True, "modalidad": "mgc", "etiqueta": f"🇨🇴 MGC · {nemo} (COP)",
+                "corto": f"🇨🇴 MGC · {nemo}", "nemotecnico_co": nemo, "moneda_compra": "COP", "brokers": brokers,
+                "nota": f"Listada en el Mercado Global Colombiano (MGC) de la bvc bajo el nemotécnico «{nemo}» en pesos colombianos (COP), sin abrir cuenta en el exterior.{extra}"}
+    if s.startswith("^"):
+        rep = REPRESENTANTE.get(s)
+        brokers = (list(BROKERS_BVC) if s == "^GSPC" else []) + (list(BROKERS_EEUU_CO) if rep else [])
+        if s == "^GSPC":
+            nota = "Un índice no se compra directo, pero puedes replicarlo en COP vía MGC (VOOCO o CSPXCO) o en USD vía SPY/VOO en trii (EE. UU.) o tyba."
+        elif rep:
+            nota = f"Un índice no se compra directo; desde Colombia puedes replicarlo comprando el ETF {rep} vía trii (EE. UU.) o tyba en USD."
+        else:
+            nota = "Es un índice de referencia: no se compra directamente, sino mediante un ETF que lo replique."
+        return {"disponible": False, "modalidad": "indice",
+                "etiqueta": f"🧭 Índice (vía {rep})" if rep else "🧭 Índice (no operable directo)",
+                "corto": "", "nemotecnico_co": "VOOCO / CSPXCO" if s == "^GSPC" else None,
+                "moneda_compra": None, "brokers": brokers, "nota": nota}
+    en_eeuu = ("." not in s and "=" not in s and "-" not in s) or (i or {}).get("moneda") == "USD"
+    if en_eeuu and tipo in ("acción", "ETF", ""):
+        return {"disponible": True, "modalidad": "eeuu", "etiqueta": "🇨🇴 Broker local → EE. UU. (USD)",
+                "corto": "🇨🇴 EE. UU.", "nemotecnico_co": None, "moneda_compra": "USD",
+                "brokers": list(BROKERS_EEUU_CO),
+                "nota": "Cotiza en bolsa de EE. UU. (NYSE/NASDAQ) en dólares. Desde Colombia puedes comprarla (incluso fraccionada en trii) mediante plataformas ligadas a entidades vigiladas por la Superfinanciera; verifica en la app que el ticker esté habilitado y la comisión por cambio COP→USD."}
+    return {"disponible": False, "modalidad": "extranjera", "etiqueta": "🌐 Solo bolsa extranjera",
+            "corto": "", "nemotecnico_co": None, "moneda_compra": None, "brokers": [],
+            "nota": f"Cotiza en {pais_de(s)}. No suele estar disponible directamente en brokers minoristas locales de Colombia (salvo si tiene ADR en EE. UU. o dentro de un ETF global)."}
+
 # País de la bolsa donde cotiza el símbolo (por el sufijo de Yahoo); sin sufijo = EE. UU. salvo las excepciones.
 PAIS_SUFIJO = {
     "TO": "🇨🇦 Canadá", "L": "🇬🇧 Reino Unido", "MC": "🇪🇸 España", "LS": "🇵🇹 Portugal", "MI": "🇮🇹 Italia", "PA": "🇫🇷 Francia",
-    "DE": "🇩🇪 Alemania", "HE": "🇫🇮 Finlandia", "VI": "🇦🇹 Austria", "BR": "🇧🇪 Bélgica", "SW": "🇨🇭 Suiza",
+    "DE": "🇩🇪 Alemania", "AS": "🇳🇱 Países Bajos", "HE": "🇫🇮 Finlandia", "VI": "🇦🇹 Austria", "BR": "🇧🇪 Bélgica", "SW": "🇨🇭 Suiza",
     "WA": "🇵🇱 Polonia", "PR": "🇨🇿 Chequia", "AT": "🇬🇷 Grecia", "RO": "🇷🇴 Rumania", "OL": "🇳🇴 Noruega",
-    "CO": "🇩🇰 Dinamarca", "ST": "🇸🇪 Suecia", "T": "🇯🇵 Japón", "KS": "🇰🇷 Corea del Sur", "HK": "🇭🇰 Hong Kong",
+    "CO": "🇩🇰 Dinamarca", "ST": "🇸🇪 Suecia", "T": "🇯🇵 Japón", "KS": "🇰🇷 Corea del Sur", "TW": "🇹🇼 Taiwán", "HK": "🇭🇰 Hong Kong",
     "SS": "🇨🇳 China", "SZ": "🇨🇳 China", "NS": "🇮🇳 India", "BO": "🇮🇳 India", "BK": "🇹🇭 Tailandia", "KL": "🇲🇾 Malasia",
     "JK": "🇮🇩 Indonesia", "SI": "🇸🇬 Singapur", "AX": "🇦🇺 Australia", "NZ": "🇳🇿 Nueva Zelanda", "SR": "🇸🇦 Arabia Saudita",
     "IS": "🇹🇷 Turquía", "TA": "🇮🇱 Israel", "SA": "🇧🇷 Brasil", "SN": "🇨🇱 Chile", "CL": "🇨🇴 Colombia", "MX": "🇲🇽 México",
@@ -1113,15 +1886,180 @@ def dividendos_de(i, meses=12):
             "ultimo": ult[0] if ult else None, "ultimo_monto": ult[1] if ult else None}
 
 
-def temas():
-    """Los temas en que se pueden agrupar las acciones: cada familia y «otras» (las que la persona buscó por su cuenta)."""
-    return [{"clave": f["clave"], "nombre": f"{f.get('icono', '')} {f['nombre']}".strip()} for f in FAMILIAS] + [
-        {"clave": "otras", "nombre": "📌 Otras que vigilas"}]
+def temas(usuario=None):
+    """Los temas en que se pueden agrupar las acciones: familias integradas, temas propios/IA de la persona y «otras»."""
+    base = [{"clave": f["clave"], "nombre": f"{f.get('icono', '')} {f['nombre']}".strip()} for f in FAMILIAS]
+    conocidos = {f["clave"] for f in FAMILIAS} | {"otras"}
+    if usuario:
+        propios = filas("SELECT DISTINCT tema_usuario FROM accion_vigilada WHERE usuario=? AND tema_usuario IS NOT NULL AND tema_usuario!=''",
+                        (usuario,))
+        for r in sorted(propios, key=lambda x: x["tema_usuario"].lower()):
+            t = r["tema_usuario"].strip()
+            if t and t not in conocidos:
+                conocidos.add(t)
+                base.append({"clave": t, "nombre": f"🏷️ {t}"})
+    base.append({"clave": "otras", "nombre": "📌 Otras que vigilas"})
+    return base
 
 
 def subtemas():
     """Los tipos de energía (segundo nivel dentro de ⚡ energía eléctrica), en el orden en que se muestran."""
     return [{"clave": k, "nombre": n} for k, n in _energia.FUENTES] + [{"clave": "sin", "nombre": "❔ Sin clasificar"}]
+
+
+def clasificacion_de(v, i=None):
+    """Clasificación efectiva de una acción vigilada (manual/IA de la persona o automática por defecto)."""
+    s = (v or {}).get("simbolo") or ""
+    i = i or {}
+    fam = _familia_de(s)
+    tema_auto = fam["clave"] if fam else "otras"
+    sub_auto = subtema_de(s)
+    sec_auto = normalizar_sector(i.get("sector"), s, i.get("tipo"))
+    tema = ((v or {}).get("tema_usuario") or "").strip() or tema_auto
+    sub = ((v or {}).get("subtema_usuario") or "").strip() or sub_auto
+    sec = ((v or {}).get("sector_usuario") or "").strip() or sec_auto
+    return {
+        "tema": tema, "subtema": sub, "sector": sec, "grupo": (v or {}).get("grupo") or None,
+        "tema_auto": tema_auto, "subtema_auto": sub_auto, "sector_auto": sec_auto,
+        "origen": (v or {}).get("clasif_origen") or "auto",
+        "motivo": (v or {}).get("clasif_motivo") or "",
+    }
+
+
+def clasificar_manual(usuario, simbolo, datos):
+    """Guarda la clasificación y agrupación manual de una acción para `usuario` (o restaura lo automático)."""
+    v = fila("SELECT * FROM accion_vigilada WHERE usuario=? AND simbolo=?", (usuario, simbolo))
+    if not v:
+        raise ValueError("esa acción no está en tu lista")
+    d = datos or {}
+    if d.get("restaurar"):
+        ejecutar("""UPDATE accion_vigilada SET tema_usuario=NULL, subtema_usuario=NULL, sector_usuario=NULL,
+                    clasif_origen=NULL, clasif_motivo=NULL WHERE usuario=? AND simbolo=?""", (usuario, simbolo))
+        if "grupo" in d:
+            g = str(d.get("grupo") or "").strip()[:40] or None
+            if g is None and v.get("grupo") is not None:
+                n_prin = fila("SELECT COUNT(*) n FROM accion_vigilada WHERE usuario=? AND grupo IS NULL", (usuario,))["n"]
+                if n_prin >= 60:
+                    raise ValueError("máximo 60 acciones vigiladas en la lista principal")
+            ejecutar("UPDATE accion_vigilada SET grupo=? WHERE usuario=? AND simbolo=?", (g, usuario, simbolo))
+        return clasificacion_de(fila("SELECT * FROM accion_vigilada WHERE usuario=? AND simbolo=?", (usuario, simbolo)),
+                                info(simbolo))
+
+    tema = str(d.get("tema") or "").strip()[:60] or None
+    if tema == "otras":
+        tema = None
+    sub_in = str(d.get("subtema") or "").strip()
+    validos_sub = {k for k, _ in _energia.FUENTES}
+    if sub_in and sub_in not in validos_sub and sub_in != "sin":
+        raise ValueError("tipo de energía no válido")
+    sub = sub_in if sub_in in validos_sub else None
+    sec_in = str(d.get("sector") or "").strip()[:60]
+    sec = normalizar_sector(sec_in) if sec_in else None
+    grupo = v.get("grupo")
+    if "grupo" in d:
+        g = str(d.get("grupo") or "").strip()[:40] or None
+        if g is None and v.get("grupo") is not None:
+            n_prin = fila("SELECT COUNT(*) n FROM accion_vigilada WHERE usuario=? AND grupo IS NULL", (usuario,))["n"]
+            if n_prin >= 60:
+                raise ValueError("máximo 60 acciones vigiladas en la lista principal")
+        grupo = g
+    motivo = str(d.get("motivo") or "").strip()[:160] or None
+    tiene_override = any(x is not None for x in (tema, sub, sec))
+    origen = "manual" if tiene_override else None
+    ejecutar("""UPDATE accion_vigilada SET tema_usuario=?, subtema_usuario=?, sector_usuario=?, grupo=?,
+                clasif_origen=?, clasif_motivo=? WHERE usuario=? AND simbolo=?""",
+             (tema, sub, sec, grupo, origen, motivo, usuario, simbolo))
+    return clasificacion_de(fila("SELECT * FROM accion_vigilada WHERE usuario=? AND simbolo=?", (usuario, simbolo)),
+                            info(simbolo))
+
+
+ESQUEMA_CLASIFICAR_ACCIONES = {"type": "object", "properties": {"acciones": {"type": "array", "items": {
+    "type": "object", "properties": {
+        "i": {"type": "integer"},
+        "tema": {"type": "string"},
+        "sector": {"type": "string"},
+        "subtema": {"type": "string"},
+        "motivo": {"type": "string"},
+    },
+    "required": ["i", "tema", "sector", "subtema", "motivo"]}}}, "required": ["acciones"]}
+
+
+def clasificar_ia(ctx, usuario, simbolos=None, incluir_manuales=False, solo_pendientes=True):
+    """Usa la IA local para clasificar y agrupar las acciones vigiladas de `usuario` (sin pisar las manuales salvo pedido)."""
+    vig = lista(usuario)
+    if simbolos:
+        objetivo = set(simbolos)
+        vig = [v for v in vig if v["simbolo"] in objetivo]
+    elegidas = []
+    for v in vig:
+        if v.get("clasif_origen") == "manual" and not incluir_manuales:
+            continue
+        i = info(v["simbolo"]) or {}
+        cl = clasificacion_de(v, i)
+        if not simbolos and solo_pendientes:
+            sin_tema = cl["tema"] == "otras"
+            sin_sec = not cl["sector"]
+            if not (sin_tema or sin_sec):
+                continue
+        elegidas.append((v, i, cl))
+    if not elegidas:
+        return {"actualizadas": 0, "omitidas": len(vig)}
+
+    temas_act = [t["clave"] for t in temas(usuario) if t["clave"] != "otras"]
+    subs_validos = {k for k, _ in _energia.FUENTES}
+    actualizadas = 0
+    for ini in range(0, len(elegidas), 15):
+        tanda = elegidas[ini:ini + 15]
+        ctx.fase(f"Clasificando acciones ({min(ini + len(tanda), len(elegidas))}/{len(elegidas)})")
+        lineas = []
+        for k, (v, i, cl) in enumerate(tanda):
+            rel = i.get("relaciones") or {}
+            negocio = (rel.get("negocio") or "")[:140]
+            lineas.append(f"[{k}] {v['simbolo']} · {i.get('nombre') or v['simbolo']} · tipo={i.get('tipo') or '?'} · "
+                          f"bolsa={i.get('bolsa') or '?'} · sector_actual={cl['sector'] or 'ninguno'} · "
+                          f"industria={i.get('industria') or '-'} · tema_actual={cl['tema']}"
+                          + (f" · negocio={negocio}" if negocio else ""))
+        prompt = (
+            "Clasifica y agrupa estas acciones/ETFs/índices en español.\n"
+            f"Temas ya existentes en la lista: {', '.join(temas_act) or 'ninguno'}\n"
+            f"Sectores estándar permitidos: {', '.join(SECTORES_ESTANDAR)}\n"
+            f"Tipos de energía (solo si pertenece al sector eléctrico/energía; si no, deja \"\"): "
+            f"{', '.join(k for k, _ in _energia.FUENTES)}\n\n"
+            "ACCIONES:\n" + "\n".join(lineas) + "\n\n"
+            "Para CADA índice [i] devuelve:\n"
+            "- tema: categoría temática corta en español para agrupar en la lista (reutiliza un tema existente si encaja, "
+            "p. ej. `energia` o `sp500`, o propón un nombre breve y claro como `Semiconductores e IA`, `Finanzas`, `Salud`, "
+            "`Consumo`, `Colombia`). Nunca pongas `otras`.\n"
+            "- sector: uno de los sectores estándar permitidos (usa `ETF / Índice` para fondos e índices).\n"
+            "- subtema: clave de tipo de energía si aplica, o \"\" si no.\n"
+            "- motivo: una frase corta explicando la clasificación."
+        )
+        r = ctx.chat([{"role": "system", "content": "Eres analista financiero. Clasificas activos con precisión y en español."},
+                      {"role": "user", "content": prompt}], max_tokens=2500, temperatura=0.2,
+                     esquema=ESQUEMA_CLASIFICAR_ACCIONES)
+        for item in r.get("acciones", []):
+            idx = item.get("i", -1)
+            if not (0 <= idx < len(tanda)):
+                continue
+            v, i, _ = tanda[idx]
+            s = v["simbolo"]
+            fam = _familia_de(s)
+            tema_in = str(item.get("tema") or "").strip()[:60]
+            if not tema_in or tema_in.lower() == "otras" or (fam and tema_in == fam["clave"]):
+                tema_u = None
+            else:
+                tema_u = tema_in
+                if tema_u not in temas_act:
+                    temas_act.append(tema_u)
+            sec_u = normalizar_sector(item.get("sector"), s, i.get("tipo")) or None
+            sub_in = str(item.get("subtema") or "").strip()
+            sub_u = sub_in if (sub_in in subs_validos and sub_in != subtema_de(s)) else None
+            motivo = str(item.get("motivo") or "").strip()[:160] or "Clasificada por IA"
+            ejecutar("""UPDATE accion_vigilada SET tema_usuario=?, subtema_usuario=?, sector_usuario=?,
+                        clasif_origen='ia', clasif_motivo=? WHERE usuario=? AND simbolo=?""",
+                     (tema_u, sub_u, sec_u, motivo, usuario, s))
+            actualizadas += 1
+    return {"actualizadas": actualizadas, "revisadas": len(elegidas)}
 
 
 _grupos_corriendo = threading.Lock()
@@ -1143,13 +2081,45 @@ def _refrescar_grupos(simbolos):
     threading.Thread(target=correr, daemon=True).start()
 
 
-def resumen(usuario, refrescar=True):
+def _pares_cartera(vig, moneda="COP"):
+    """Pares de divisa necesarios para valorar la cartera en el mismo lote inicial."""
+    pares = []
+    for v in vig:
+        if not v.get("cantidad"):
+            continue
+        i = info(v["simbolo"]) or {}
+        par, _ = _par_divisa(i.get("moneda"), moneda)
+        if par and par not in pares:
+            pares.append(par)
+    return pares
+
+
+def refrescar_usuario(usuario, forzar=False, al_terminar=None):
+    """Lanza en segundo plano el refresco de la lista principal, pares de cartera y grupos plegables."""
+    vig = lista(usuario)
+    principales = [v["simbolo"] for v in vig if not v["grupo"]]
+    pares = _pares_cartera(vig)
+    st = refrescar_async(usuario, principales + pares, forzar=forzar, al_terminar=al_terminar)
+    _refrescar_grupos([v["simbolo"] for v in vig if v["grupo"]])
+    return st
+
+
+def resumen(usuario, refrescar=True, esperar=True, forzar=False, al_terminar=None):
     """La lista de la persona con precio, cambio, mini-gráfico de 30 días, último pronóstico, alertas y dividendo."""
     vista = vista_de(usuario)
     vig = lista(usuario)
-    errores = cotizar([v["simbolo"] for v in vig if not v["grupo"]]) if refrescar else {}
+    principales = [v["simbolo"] for v in vig if not v["grupo"]]
+    pares = _pares_cartera(vig)
+    errores = {}
     if refrescar:
+        if esperar:
+            errores = cotizar(principales, forzar=forzar)
+            if pares:
+                cotizar(pares, 3600)
+        else:
+            refrescar_async(usuario, principales + pares, forzar=forzar, al_terminar=al_terminar)
         _refrescar_grupos([v["simbolo"] for v in vig if v["grupo"]])
+    ahora = time.time()
     out = []
     for v in vig:
         i = info(v["simbolo"]) or {}
@@ -1165,30 +2135,50 @@ def resumen(usuario, refrescar=True):
                     "top": (d.get("escenarios") or [{}])[0].get("titulo")}
         nuevas = fila("""SELECT COUNT(*) n FROM accion_noticia WHERE simbolo=? AND publicada>? AND
                          COALESCE(json_extract(analisis,'$.relevante'),1)""",
-                      (v["simbolo"], max(v["visto"] or 0, time.time() - 3 * 86400)))["n"]
-        fam = _familia_de(v["simbolo"])
+                      (v["simbolo"], max(v["visto"] or 0, ahora - 3 * 86400)))["n"]
+        cl = clasificacion_de(v, i)
         dv = dividendos_de(i, vista["dividendo_meses"])
+        col = disponibilidad_colombia(v["simbolo"], i)
+        err = errores.get(v["simbolo"])
+        if not err:
+            rec = _errores_recientes.get(v["simbolo"])
+            if rec and (ahora - rec[0]) < 300 and (i.get("actualizado") or 0) < rec[0]:
+                err = rec[1]
         out.append({"simbolo": v["simbolo"], "nombre": i.get("nombre") or v["simbolo"], "moneda": i.get("moneda"),
-                    "tema": fam["clave"] if fam else "otras", "nucleo": bool(fam and v["simbolo"] in (fam.get("nucleo") or [])),
-                    "subtema": subtema_de(v["simbolo"]), "pais": pais_de(v["simbolo"]),
-                    "sector": i.get("sector") if i.get("sector") not in (None, "-") else "",
+                    "tema": cl["tema"], "nucleo": tiene_estrella(v, v["simbolo"]),
+                    "subtema": cl["subtema"], "pais": pais_de(v["simbolo"]), "colombia": col,
+                    "sector": cl["sector"], "clasif_origen": cl["origen"], "clasif_motivo": cl["motivo"],
                     "dividendo": dv,
                     "bolsa": i.get("bolsa"), "tipo": i.get("tipo"), "grupo": v["grupo"],
                     "precio": m.get("precio"), "cambio": m.get("cambio"),
-                    "hora": m.get("hora"), "spark": [x[1] for x in serie[-30:]], "nota": v["nota"],
+                    "hora": m.get("hora"), "actualizado": i.get("actualizado"),
+                    "estado_mercado": estado_mercado(m, ahora),
+                    "pre_precio": m.get("pre_precio"), "pre_cambio": m.get("pre_cambio"), "pre_hora": m.get("pre_hora"),
+                    "post_precio": m.get("post_precio"), "post_cambio": m.get("post_cambio"), "post_hora": m.get("post_hora"),
+                    "spark": [x[1] for x in serie[-30:]], "nota": v["nota"],
                     "alerta_arriba": v["alerta_arriba"], "alerta_abajo": v["alerta_abajo"], "alerta_pct": v["alerta_pct"],
                     "cantidad": v.get("cantidad"), "precio_compra": v.get("precio_compra"),
                     "alertas": alertas_de(v, m), "pronostico": pron, "noticias_nuevas": nuevas,
-                    "error": errores.get(v["simbolo"])})
+                    "error": err})
     return out
 
 
-def noticias_fuertes(simbolo, horas=24):
-    """Noticias relevantes de impacto ±2 (según la IA) de las últimas horas: avisan aunque el precio no se mueva."""
-    return filas("""SELECT id, titulo, url, json_extract(analisis,'$.impacto') impacto, json_extract(analisis,'$.resumen') resumen
-                    FROM accion_noticia WHERE simbolo=? AND publicada>? AND json_extract(analisis,'$.relevante')
-                    AND abs(json_extract(analisis,'$.impacto'))=2 ORDER BY publicada DESC""",
-                 (simbolo, time.time() - horas * 3600))
+def noticias_fuertes(simbolo, horas=24, limite=2):
+    """Noticias relevantes de impacto ±2 (según la IA) de las últimas horas (máx. `limite` distintas por símbolo)."""
+    crudo = filas("""SELECT id, titulo, url, json_extract(analisis,'$.impacto') impacto, json_extract(analisis,'$.resumen') resumen
+                     FROM accion_noticia WHERE simbolo=? AND publicada>? AND json_extract(analisis,'$.relevante')
+                     AND abs(json_extract(analisis,'$.impacto'))=2 ORDER BY publicada DESC LIMIT 10""",
+                  (simbolo, time.time() - horas * 3600))
+    out, vistos = [], set()
+    for n in crudo:
+        clave = re.sub(r"\W+", " ", (n["resumen"] or n["titulo"] or "").lower()).strip()[:45]
+        if clave in vistos:
+            continue
+        vistos.add(clave)
+        out.append(n)
+        if len(out) >= limite:
+            break
+    return out
 
 
 def alertas_de(v, m):
@@ -1320,6 +2310,7 @@ FAMILIAS = [{
         ("🌍 Más allá de EE. UU.", [
             ("URTH", "Acciones de países desarrollados (MSCI World); EE. UU. pesa mucho pero no es todo.")])]}]
 FAMILIAS.append(_energia.FAMILIA)   # ⚡ energía eléctrica del mundo (2026-10-29)
+FAMILIAS.append(_tecnologia.FAMILIA)   # 💻 tecnología y microchips (2026-11-24)
 
 
 def _familia_de(simbolo):

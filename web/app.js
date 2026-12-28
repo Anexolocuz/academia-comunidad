@@ -11,7 +11,7 @@ const NIVELES = { 1: "Fundamentos", 2: "Intermedio", 3: "Avanzado", 4: "Experto"
 const AREA_ES = {};
 
 async function api(ruta, datos, metodo) {
-  const op = { method: metodo || (datos ? "POST" : "GET"), headers: {} };
+  const op = { method: metodo || (datos ? "POST" : "GET"), headers: { "X-Academia": "1" } };
   if (datos) { op.body = JSON.stringify(datos); op.headers["Content-Type"] = "application/json"; }
   const r = await fetch("api/" + ruta, op);
   const j = await r.json().catch(() => ({ error: "respuesta inválida (" + r.status + ")" }));
@@ -119,9 +119,9 @@ async function esperarTrabajo(id, alCambiar) {
 // Una tarea de la IA falló: ofrecer reintentarla ahí mismo (vuelve a la cola con la misma prioridad)
 function preguntarReintento(error) {
   return new Promise((ok) => {
-    modal(`<h2>❌ La tarea de la IA falló</h2><p class="suave peq">${esc(error || "error desconocido")}</p>
+    modal(`<h2>La tarea de la IA falló</h2><p class="suave peq">${esc(error || "error desconocido")}</p>
       <p>Puedes reintentarla: vuelve a la cola y la IA la hace de nuevo desde el principio.</p>
-      <div class="fila"><button class="btn pri" id="rtSi">🔄 Reintentar</button><button class="btn" id="rtNo">Ahora no</button></div>`, (m) => {
+      <div class="fila"><button class="btn pri" id="rtSi">Reintentar</button><button class="btn" id="rtNo">Ahora no</button></div>`, (m) => {
       $("#rtSi", m).onclick = () => { cerrarModal(); ok(true); };
       $("#rtNo", m).onclick = () => { cerrarModal(); ok(false); };
     });
@@ -152,6 +152,31 @@ async function limpiarCola(todos, fallidos) {
   } catch (e) { aviso("No se pudo limpiar: " + e.message); }
   E.colaHtml = null; if (location.hash.includes("cola")) refrescar();
 }
+async function reencolarRutas(b) {
+  b.disabled = true;
+  try {
+    const [m, t] = await Promise.all([true, false].map((solo_marcadas) => api("ruta/reencolar_todas", { simular: true, solo_marcadas })));
+    if (!t.lecciones) return aviso("Todas las lecciones de tus rutas ya están listas o en la cola");
+    const tarda = (h) => h < 48 ? `unas ${Math.max(1, Math.round(h))} h` : `unos ${Math.round(h / 24)} días`;
+    const boton = (x, solo, nombre) => `<button class="btn" data-solo="${solo}">${nombre}: ${x.rutas} rutas, ${x.lecciones} lecciones (${tarda(x.horas)} de IA sin parar)</button>`;
+    modal(`<h2>Reencolar rutas</h2>
+      <p class="suave peq">Se encola solo lo que falta, de fondo y detrás de lo diario. Las rutas elegidas quedan marcadas: mientras uses la Academia, lo que falte se vuelve a encolar cada día.</p>
+      <div class="fila" style="flex-direction:column;align-items:stretch">
+        ${m.lecciones && m.lecciones < t.lecciones ? boton(m, 1, "Las que ya preparabas") : ""}
+        ${boton(t, "", "Todas mis rutas")}
+        <button class="btn fantasma" data-no>Cancelar</button></div>`, (c) => {
+      $("[data-no]", c).onclick = cerrarModal;
+      $$("[data-solo]", c).forEach((x) => (x.onclick = async () => {
+        cerrarModal();
+        try {
+          const r = await api("ruta/reencolar_todas", { solo_marcadas: !!x.dataset.solo });
+          aviso(`📥 ${r.encoladas} lecciones de ${r.rutas} rutas en la cola`);
+        } catch (e) { aviso("No se pudo reencolar: " + e.message); }
+        E.colaHtml = null; if (location.hash.includes("cola")) refrescar();
+      }));
+    });
+  } catch (e) { aviso("No se pudo consultar: " + e.message); } finally { b.disabled = false; }
+}
 async function reintentarTrabajos(ids) {
   try { const r = await api("trabajo/reintentar", { ids }); aviso(`🔄 ${r.reintentados} tarea(s) de vuelta en la cola`); }
   catch (e) { aviso("No se pudo reintentar: " + e.message); }
@@ -163,9 +188,9 @@ function preguntarConflicto(otros) {
       <p>Otro programa tiene cargado <b>${esc(otros.join(", "))}</b> (probablemente Hermes u Open WebUI).
       Si la Academia carga su modelo, ese programa pierde el suyo y su tarea en curso puede fallar.</p>
       <div class="fila" style="flex-direction:column;align-items:stretch">
-        <button class="btn" data-p="esperar">⏳ Esperar a que termine (recomendado)</button>
-        <button class="btn" data-p="ligero">⚡ Usar el modelo ligero ahora (más rápido, menos preciso)</button>
-        ${E.permitirInterrumpir === false ? "" : `<button class="btn" data-p="interrumpir">⚠️ Interrumpir y usar el modelo principal</button>`}
+        <button class="btn" data-p="esperar">Esperar a que termine (recomendado)</button>
+        <button class="btn" data-p="ligero">Usar el modelo ligero ahora (más rápido, menos preciso)</button>
+        ${E.permitirInterrumpir === false ? "" : `<button class="btn" data-p="interrumpir">Interrumpir y usar el modelo principal</button>`}
       </div>`, (c) => $$("[data-p]", c).forEach((b) => (b.onclick = () => { cerrarModal(); ok(b.dataset.p === "esperar" ? null : b.dataset.p); })));
   });
 }
@@ -295,20 +320,8 @@ const LECT = {
 /* ---------- enrutado ---------- */
 const VISTAS = {};
 function ir(r) { location.hash = "#/" + r; }
-function cerrarMenus() {
-  $$(".menu-panel").forEach((p) => (p.hidden = true));
-  $$(".menu-btn").forEach((b) => b.setAttribute("aria-expanded", "false"));
-}
-$$("[data-ir]").forEach((b) => b.addEventListener("click", () => { cerrarMenus(); ir(b.dataset.ir); }));
-$$(".menu-btn").forEach((b) => b.addEventListener("click", (e) => {
-  e.stopPropagation();
-  const p = $(`.menu-panel[data-panel="${b.dataset.menu}"]`);
-  const abrir = p.hidden;
-  cerrarMenus();
-  if (abrir) { p.hidden = false; b.setAttribute("aria-expanded", "true"); }
-}));
-document.addEventListener("click", (e) => { if (!e.target.closest(".menu-desp")) cerrarMenus(); });
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") cerrarMenus(); });
+const rutaActual = () => (decodeURIComponent(location.hash.replace(/^#\/?/, "")) || "hoy").split(/[/?]/)[0];
+$$("[data-ir]").forEach((b) => b.addEventListener("click", () => ir(b.dataset.ir)));
 function activarSubnav(raiz, key, inicial, alCambiar) {
   const btns = $$(".subnav [data-tab]", raiz), panels = $$("[data-tab-panel]", raiz);
   const poner = (t) => {
@@ -326,21 +339,17 @@ window.addEventListener("hashchange", () => enrutar());
 const refrescar = () => enrutar({ suave: true });
 
 async function enrutar(op = {}) {
-  cerrarMenus();
   const h = decodeURIComponent(location.hash.replace(/^#\/?/, "")) || "hoy";
   const [ruta, qs] = h.split("?");
   const partes = ruta.split("/");
   const q = Object.fromEntries(new URLSearchParams(qs || ""));
-  $$("[data-ir]").forEach((b) => b.classList.toggle("activo", b.dataset.ir === partes[0]));
-  $$(".menu-desp").forEach((m) => {
-    const activo = !!$(".menu-panel [data-ir].activo", m);
-    $(".menu-btn", m)?.classList.toggle("activo", activo);
-  });
+  marcarNav(partes[0]);   // web/nav.js
   enviarTiempo(); LECT.terminar();   // primero: el tiempo acumulado es de la vista que se deja (su método, área y tema)
   E.estudiando = ["tema", "reto", "repasar", "cuaderno", "tutor", "noticias", "noticia", "chequeo", "tarea", "paper", "verificar"].includes(partes[0]);
   E.metodo = { tema: "leccion", reto: "reto", repasar: "repaso", cuaderno: "cuaderno", tutor: "tutor", noticias: "noticias", noticia: "noticias", chequeo: "chequeo", tarea: "practica", paper: "investigacion", verificar: "investigacion" }[partes[0]] || null;
   E.idiomaActual = null; E.areaActual = null; E.temaActual = null;
   vista.classList.toggle("ancho", ["cuaderno", "noticias", "noticia", "acciones", "accion"].includes(partes[0]));
+  vista.classList.toggle("lectura", ["tema", "paper", "tarea", "reto", "repasar", "chequeo", "tutor", "conexiones"].includes(partes[0]));   // renglones cortos
   if (E.salir) { try { E.salir(); } catch (e) {} E.salir = null; }
   const fn = VISTAS[partes[0]] || VISTAS.hoy;
   const y = window.scrollY;
@@ -362,7 +371,7 @@ async function refrescarIA() {
     const el = $("#estadoIA");
     if (s.actual) el.innerHTML = `<span class="cargando"></span> IA: ${esc(s.actual.fase || s.actual.tipo)}${s.en_cola ? ` (+${s.en_cola})` : ""}`;
     else if ((s.paralelos ?? 1) === 0 && !(s.paralelos_nube || 0)) el.textContent = "⏸ Cola en pausa";
-    else if (s.ocupado_pc) el.textContent = "🎮 PC ocupado: la IA de fondo espera";
+    else if (s.ocupado_pc) el.textContent = "PC ocupado: la IA de fondo espera";
     else if (s.cargados.length) el.textContent = "IA cargada: " + s.cargados.join(", ");
     else el.textContent = "";
     const r = await api("repaso?n=0");
@@ -386,14 +395,14 @@ function recursosHtml(r, d, pct, uso) {
   const s = r.sistema, g = s?.gpu, mods = r.modelos || [];
   let h = "";
   if (s && (s.cpu != null || s.ram_total)) {
-    h += `<h2>🖥️ PC completo</h2><div class="rejilla">
+    h += `<h2>PC completo</h2><div class="rejilla">
       ${medidor("CPU", s.cpu == null ? "…" : s.cpu + " %", s.cpu, `${d.nucleos} núcleos`)}
       ${s.ram_total ? medidor("RAM", `${s.ram_usada} / ${s.ram_total} GB`, s.ram_usada / s.ram_total * 100, s.swap_usada ? `swap ${s.swap_usada} GB` : "") : ""}
       ${g ? medidor("GPU", g.uso + " %", g.uso, `${g.temp} °C`) : ""}
       ${g ? medidor("Memoria de video (VRAM)", `${g.vram} / ${g.vram_total} GB`, g.vram / g.vram_total * 100) : ""}</div>`;
   }
   if (mods.length) {
-    h += `<h2>🧠 Modelos de IA cargados</h2><div class="rejilla">${mods.map((m) => `<div class="tarjeta" style="margin:0">
+    h += `<h2>Modelos de IA cargados</h2><div class="rejilla">${mods.map((m) => `<div class="tarjeta" style="margin:0">
       <div class="fila entre"><b>${esc(m.modelo)}</b><span class="etq ${m.nuestro ? "bien" : ""}">${m.nuestro ? "Academia" : "otra app"}</span></div>
       <div class="suave peq" style="margin-top:.3rem">CPU ${m.cpu == null ? "…" : pct(m.cpu) + " % del PC"}</div>
       <div class="barra-prog" style="margin:.2rem 0"><i style="width:${pct(m.cpu) || 0}%"></i></div>
@@ -414,7 +423,7 @@ VISTAS.cola = async () => {
   const fila = (t, d) => `<li class="lista-fila ${t.mio ? "mia" : ""}">
     <span class="etq ${t.estado === "corriendo" ? "bien" : t.estado === "conflicto" ? "medio" : ""}">${t.estado === "corriendo" ? "▶ ahora" : t.estado === "conflicto" ? "⏸ espera" : "#" + t.pos}</span>
     <div class="lista-cuerpo">
-      <div class="lista-tit">${esc(t.detalle || t.tipo)} <span class="etq">${esc(t.tipo)}</span>${t.mio ? ` <span class="etq">tuya</span>` : ""}</div>
+      <div class="lista-tit">${esc(t.detalle || t.tipo)} <span class="etq">${esc(t.tipo)}</span>${t.cola ? ` <span class="etq" title="Cola que la prefiere">${t.cola === "rapida" ? "🐇 rápida" : "🐢 larga"}</span>` : ""}${t.mio ? ` <span class="etq">tuya</span>` : ""}</div>
       ${(t.fase && t.estado === "corriendo") || t.espera_hasta ? `<div class="lista-sub">${t.fase && t.estado === "corriendo" ? esc(t.fase) : ""}${t.espera_hasta ? `reintenta a las ${hhmm(t.espera_hasta)} (IA ocupada)` : ""}</div>` : ""}
     </div>
     <div class="lista-meta">${t.estado === "cola" ? `espera ${durEspera(d.hora - t.creado)} · ` : ""}${t.fondo ? "de fondo" : "te espera"}${t.eta_fin != null ? `<br>${t.estado === "corriendo" ? "" : `en ~${durEspera(t.eta_inicio)} · `}lista ~${cuando(d.hora + t.eta_fin)}` : ""}</div>
@@ -434,12 +443,12 @@ VISTAS.cola = async () => {
     }
     if (st.tab === "fallidos") {
       const xs = (d.fallidos || []).filter((t) => !st.q || `${t.tipo} ${t.detalle || ""} ${t.error || ""}`.toLowerCase().includes(st.q.toLowerCase()));
-      c.innerHTML = `${d.fallidos?.length > 1 ? `<p class="fila"><button class="btn peq pri" onclick='reintentarTrabajos(${JSON.stringify(d.fallidos.map((t) => t.id))})'>🔄 Reintentar todas (${d.fallidos.length})</button></p>` : ""}
+      c.innerHTML = `${d.fallidos?.length > 1 ? `<p class="fila"><button class="btn peq pri" onclick='reintentarTrabajos(${JSON.stringify(d.fallidos.map((t) => t.id))})'>Reintentar todas (${d.fallidos.length})</button></p>` : ""}
         ${xs.length ? `<ul class="lista-compacta">${xs.map((t) => `<li class="lista-fila">
           <span class="etq mal">error</span>
           <div class="lista-cuerpo"><div class="lista-tit">${esc(t.detalle || t.tipo)} <span class="etq">${esc(t.tipo)}</span></div>
             <div class="lista-sub">${esc((t.error || "").slice(0, 160))} · ${hhmm(t.terminado)}${t.reintentos ? ` · ${t.reintentos} reintento(s)` : ""}</div></div>
-          <div class="lista-acc"><button class="btn peq" onclick='reintentarTrabajos(["${t.id}"])'>🔄 Reintentar</button></div></li>`).join("")}</ul>`
+          <div class="lista-acc"><button class="btn peq" onclick='reintentarTrabajos(["${t.id}"])'>Reintentar</button></div></li>`).join("")}</ul>`
         : `<p class="vacio">No hay tareas fallidas que coincidan.</p>`}`;
       return;
     }
@@ -496,21 +505,22 @@ VISTAS.cola = async () => {
     const todas = d.trabajos.filter((t) => t.estado !== "corriendo").length;
     const f = !!d.fallidos?.length;
     const tipos = [...new Set(d.trabajos.map((t) => t.tipo))];
-    const firma = JSON.stringify([d.trabajos.length, d.fallidos?.length || 0, d.recientes.length, estado, ia.cargados, tipos, st.tab]);
+    const firma = JSON.stringify([d.trabajos.length, d.fallidos?.length || 0, d.recientes.length, estado, ia.cargados, tipos, st.tab, d.colas]);
     if (firma !== E.colaHtml || !$("#colaCuerpo")) {
       E.colaHtml = firma;
       const y = window.scrollY;
-      vista.innerHTML = `<div class="fila entre"><h1 style="margin:0">⏳ Cola de la IA</h1><span class="suave peq">Actualizado ${hhmm(d.hora)}</span></div>
+      vista.innerHTML = `<div class="fila entre"><h1 style="margin:0">Cola de la IA</h1><span class="suave peq">Actualizado ${hhmm(d.hora)}</span></div>
         <div class="tarjeta" style="padding:.75rem 1rem">
-          <div class="fila entre"><b>🤖 ${esc(ia.modelo)} <span class="suave peq" style="font-weight:400">· ${ia.modo === "remoto" ? "remoto" : "local"} · cargados: ${esc(ia.cargados.join(", ") || "ninguno")}</span></b>
+          <div class="fila entre"><b>${esc(ia.modelo)} <span class="suave peq" style="font-weight:400">· ${ia.modo === "remoto" ? "remoto" : "local"} · cargados: ${esc(ia.cargados.join(", ") || "ninguno")}</span></b>
             <span class="etq ${estado[0]}">${esc(estado[1])}</span></div>
           ${d.trabajos.length && d.eta_todo ? `<div class="suave peq" style="margin-top:.3rem">⏱ Estimado libre: lo tuyo listo ~${cuando(d.hora + d.eta_mias)} · toda la cola ~${cuando(d.hora + d.eta_todo)}</div>` : ""}
+          ${d.colas ? `<div class="suave peq" style="margin-top:.3rem">🐇 Cola rápida: ${d.colas.rapida} a la vez (hasta ${d.colas.min} min) · 🐢 Cola larga: ${d.colas.larga} a la vez${d.admin ? ` · <a href="#/ajustes">cambiar en Ajustes → Sistema</a>` : ""}</div>` : ""}
         </div>
         <div class="subnav" id="colaTabs">
-          <button class="${st.tab === "cola" ? "activo" : ""}" data-ctab="cola">⏳ En cola (${d.trabajos.length})</button>
-          <button class="${st.tab === "fallidos" ? "activo" : ""}" data-ctab="fallidos">❌ Fallaron (${d.fallidos?.length || 0})</button>
-          <button class="${st.tab === "recientes" ? "activo" : ""}" data-ctab="recientes">✅ Recientes (${d.recientes.length})</button>
-          <button class="${st.tab === "recursos" ? "activo" : ""}" data-ctab="recursos">🖥️ Recursos del PC</button>
+          <button class="${st.tab === "cola" ? "activo" : ""}" data-ctab="cola">En cola (${d.trabajos.length})</button>
+          <button class="${st.tab === "fallidos" ? "activo" : ""}" data-ctab="fallidos">Fallaron (${d.fallidos?.length || 0})</button>
+          <button class="${st.tab === "recientes" ? "activo" : ""}" data-ctab="recientes">Recientes (${d.recientes.length})</button>
+          <button class="${st.tab === "recursos" ? "activo" : ""}" data-ctab="recursos">Recursos del PC</button>
         </div>
         ${st.tab !== "recursos" ? `<div class="barra-filtros">
           <input type="search" id="colaQ" placeholder="🔍 Buscar tema, área o detalle…" value="${esc(st.q)}">
@@ -526,17 +536,18 @@ VISTAS.cola = async () => {
             </select>
             <select id="colaModo" aria-label="Formato de lista">
               <option value="lista" ${st.modo === "lista" ? "selected" : ""}>☰ Lista</option>
-              <option value="agrupada" ${st.modo === "agrupada" ? "selected" : ""}>🗂️ Agrupada</option>
+              <option value="agrupada" ${st.modo === "agrupada" ? "selected" : ""}>Agrupada</option>
             </select>
             ${d.trabajos.some((t) => t.mid) ? `<select id="colaOrden" aria-label="Reordenar cola">
-              <option value="">↕️ Reordenar cola…</option>
+              <option value="">Reordenar cola…</option>
               <option value="alfa">A → Z</option>
               <option value="alfa_desc">Z → A</option>
               <option value="espera_menor">Espera: menor → mayor</option>
               <option value="espera_mayor">Espera: mayor → menor</option>
             </select>` : ""}
-            ${mias || f ? `<button class="btn peq" onclick='limpiarCola(false, ${f})'>🧹 Limpiar mío${mias ? ` (${mias})` : ""}</button>` : ""}
-            ${d.admin && todas ? `<button class="btn peq" onclick='limpiarCola(true, ${f})'>🧹 Limpiar todo (${todas})</button>` : ""}` : ""}
+            <button class="btn peq" onclick="reencolarRutas(this)" title="Vuelve a poner en la cola las lecciones que faltan de todas tus rutas y metas">Reencolar todas las rutas</button>
+            ${mias || f ? `<button class="btn peq" onclick='limpiarCola(false, ${f})'>Limpiar mío${mias ? ` (${mias})` : ""}</button>` : ""}
+            ${d.admin && todas ? `<button class="btn peq" onclick='limpiarCola(true, ${f})'>Limpiar todo (${todas})</button>` : ""}` : ""}
         </div>` : ""}
         <div id="colaCuerpo"></div>`;
       $$("[data-ctab]", vista).forEach((b) => (b.onclick = () => { st.tab = b.dataset.ctab; st.limite = 30; E.colaHtml = null; pintar(); }));
@@ -555,77 +566,7 @@ VISTAS.cola = async () => {
   E.salir = () => clearInterval(id);
 };
 
-/* =============================== HOY =============================== */
-VISTAS.hoy = async () => {
-  const [yo, d] = await Promise.all([api("yo"), api("hoy")]);
-  E.yo = yo; E.misAreas = yo.areas ? new Set(yo.areas) : null;
-  const nombre = yo.perfil.nombre ? ", " + esc(yo.perfil.nombre) : "";
-  const hora = new Date().getHours();
-  const saludo = hora < 12 ? "Buenos días" : hora < 19 ? "Buenas tardes" : "Buenas noches";
-  const pctMin = Math.min(100, Math.round((d.minutos_hoy / d.meta_minutos) * 100));
-  vista.innerHTML = `
-    ${!d.configurado ? `<div class="tarjeta" style="border-color:var(--acento)"><b>Primeros pasos:</b> 1) cuéntale a la IA quién eres y qué quieres lograr en tu perfil; 2) crea tu primera meta de aprendizaje en 🎯 Objetivos: la IA arma las áreas y los temas que necesitas. La IA usa todo esto para adaptar lo demás.
-      <div class="fila" style="margin-top:.6rem"><button class="btn pri" onclick="ir('ajustes')">Mi perfil</button><button class="btn" onclick="ir('objetivos')">🎯 Crear una meta</button></div></div>` : ""}
-    <div class="saludo"><div><h1>${saludo}${nombre} 👋</h1>
-      <div class="suave peq">${new Date().toLocaleDateString(LOC, { weekday: "long", day: "numeric", month: "long" })}</div></div></div>
-    <div id="hoyIndice"></div>
-    ${d.siguiente ? `<div class="tarjeta" id="sigPaso" style="border-color:var(--acento);${d.siguiente.ir ? "cursor:pointer" : ""}"><div class="suave peq">👉 Tu siguiente paso</div>
-      <h2 style="margin:.2rem 0">${esc(d.siguiente.titulo)}</h2><div class="suave peq">${esc(d.siguiente.por_que)}</div></div>` : ""}
-    ${typeof sesionCortaHtml === "function" ? sesionCortaHtml(d) : ""}
-    <div class="stats">
-      <div class="stat"><b>${d.minutos_hoy}<small class="suave">/${d.meta_minutos}</small></b><span>minutos hoy</span>
-        <div class="barra-prog" style="margin-top:.3rem"><i style="width:${pctMin}%"></i></div></div>
-      <div class="stat"><b>${d.repaso.vencidas + d.repaso.nuevas}</b><span>tarjetas por repasar</span></div>
-      <div class="stat"><b>${d.lecciones_hoy}</b><span>lecciones hoy</span></div>
-    </div>
-    ${d.pruebas_listas ? `<div class="tarjeta" style="border-color:var(--acento);cursor:pointer" onclick="ir('pruebas')"><b>📝 Tienes ${d.pruebas_listas} prueba(s) de nivel lista(s)</b><div class="suave peq">Se guardaron: retómalas donde ibas.</div></div>` : ""}
-    ${d.chequeo ? `<div class="tarjeta" style="border-color:var(--acento);cursor:pointer" onclick="ir('chequeo/${d.chequeo.id}')"><b>🧪 Tu chequeo semanal está listo</b><div class="suave peq">10-15 min: descubre qué recuerdas y qué olvidaste de lo que estudiaste.</div></div>` : ""}
-    ${d.repaso.vencidas + d.repaso.nuevas ? `<button class="btn pri" style="width:100%;margin-bottom:1rem" onclick="ir('repasar')">🔁 Repasar ahora: ${d.repaso.vencidas} pendientes + ${d.repaso.nuevas} nuevas</button>` : ""}
-    ${!d.pulso_hecho && d.hay_tarjetas ? `<div class="tarjeta" id="pulsoCaja" style="border-color:var(--medio)"><div class="fila entre"><div><b>⚡ Pulso diario</b>
-      <div class="suave peq">1-2 min · 5 tarjetas: lo de los últimos días (corto plazo) y lo más antiguo (largo plazo).</div></div>
-      <button class="btn pri" id="pulsoBtn">Empezar</button></div><div id="pulsoZona"></div></div>` : ""}
-    ${d.adaptacion.ajustes.length ? `<details class="tarjeta" ${d.adaptacion.ajustes.length ? "open" : ""}><summary><b>🧭 Hoy se adapta a ti</b> <span class="suave peq">(según tus datos)</span></summary>
-      <ul class="consejos">${d.adaptacion.ajustes.map((a) => `<li>${esc(a)}</li>`).join("")}</ul></details>` : ""}
-    <div class="fila entre"><h2>📚 Tu sesión de hoy</h2><span class="suave peq">${d.temas.filter((t) => t.hecho).length}/${d.temas.length} hechos</span></div>
-    <p class="suave peq">Elegidas intercalando áreas según tu prioridad, lo que hace más tiempo no tocas, tus objetivos y tus datos (lo olvidado va primero). Se preparan solas a la hora de la actualización diaria.</p>
-    ${d.temas.length && d.temas.every((t) => t.hecho) ? `<div class="tarjeta" style="border-color:var(--bien)">🎉 <b>Terminaste lo de hoy.</b> Si te sobra energía, agrega otra sesión; si no, descansa: dormir también consolida lo aprendido.</div>` : ""}
-    <div id="temasHoy">${d.temas.map(tarjetaTema).join("") || `<p class="vacio">${(yo.areas || []).length ? "No hay temas abiertos con las prioridades actuales. Sube alguna área en Ajustes." : SIN_AREAS}</p>`}</div>
-    <div class="fila" style="margin-bottom:.6rem">
-      ${d.temas.some((t) => !t.lista && !t.preparando) ? `<button class="btn" id="prepTodo">⚡ Preparar ya todas las lecciones de hoy</button>` : ""}
-      <button class="btn" id="extraSesion">➕ Otra sesión (+3 temas)</button>
-      <button class="btn fantasma" id="extraDia">📅 Adelantar un día (+${d.adaptacion.base})</button></div>
-    <div class="tarjeta" style="cursor:pointer" onclick="ir('horizonte')"><div class="fila entre"><b>🔭 Tu horizonte</b><span class="suave peq">ver →</span></div>
-      <div class="suave peq">Cuánto te falta para cada nivel a tu ritmo real, y cuánto antes llegas si te enfocas.</div></div>
-    ${d.objetivos.length ? `<h2>🎯 Objetivos</h2>${d.objetivos.map((o) => `
-      <div class="tarjeta" style="cursor:pointer" onclick="ir('objetivos/${o.id}')"><div class="fila entre"><b>${esc(o.titulo)}</b><span>${Math.round(o.progreso * 100)}%</span></div>
-      <div class="barra-prog" style="margin-top:.4rem"><i style="width:${o.progreso * 100}%"></i></div></div>`).join("")}` : ""}
-    <details class="tarjeta"><summary><b>⏱️ Bloque de concentración</b></summary><div class="reloj" id="reloj">25:00</div>
-      <div class="fila" style="justify-content:center"><button class="btn" id="pomo25">Enfoque 25</button><button class="btn" id="pomo50">Profundo 50</button><button class="btn fantasma" id="pomoParar">Parar</button></div>
-      <p class="suave peq" style="text-align:center;margin:.5rem 0 0">Teléfono boca abajo, una sola tarea. Al terminar: 5 min de descanso real (sin pantalla).</p></details>
-    <div id="hoyAcciones"></div>
-    ${d.noticias.length ? `<h2>🌍 Lo más importante hoy</h2>${d.noticias.map(tarjetaNoticia).join("")}
-      <button class="btn fantasma" onclick="ir('noticias')">Ver todas las noticias →</button>` : ""}`;
-  $$("[data-tema]", vista).forEach((c) => (c.onclick = () => ir("tema/" + c.dataset.tema)));
-  if (typeof indiceHoy === "function") indiceHoy($("#hoyIndice"));   // web/indice.js
-  if (typeof acHoy === "function") acHoy($("#hoyAcciones"));   // web/acciones.js (lo guardado, sin esperar a internet)
-  pomodoro(d.adaptacion.bloque);
-  if ($("#sigPaso") && d.siguiente.ir) $("#sigPaso").onclick = () => {
-    if (d.siguiente.ir === "pulso") { const b = $("#pulsoBtn"); if (b) { b.scrollIntoView({ behavior: "smooth", block: "center" }); b.click(); } }
-    else ir(d.siguiente.ir);
-  };
-  if ($("#prepTodo")) $("#prepTodo").onclick = async () => { const r = await api("hoy/preparar", {}); aviso(`⚡ ${r.encoladas} lecciones en preparación (cada una tarda ~6 min)`); enrutar(); };
-  const extra = async (cantidad) => { const r = await api("hoy/extra", { cantidad }); aviso(r.agregados ? `➕ ${r.agregados} temas agregados; se están preparando` : "No hay más temas abiertos ahora"); enrutar(); };
-  $("#extraSesion").onclick = () => extra(3);
-  $("#extraDia").onclick = () => extra(d.adaptacion.base);
-  if ($("#pulsoBtn")) $("#pulsoBtn").onclick = async () => {
-    $("#pulsoBtn").remove();
-    const p = await api("pulso?n=5");
-    miniRepaso($("#pulsoZona"), p.tarjetas, "pulso", async (bien, total) => {
-      await api("pulso", { bien, total, modo: "diario" });
-      $("#pulsoZona").innerHTML = `<p><b>${bien}/${total}</b> recordadas. ${bien / total >= 0.8 ? "🎉 Memoria en forma." : "Lo fallado ya volvió a tu repaso y entra en el plan de recuperación."}</p>`;
-    });
-  };
-};
+/* La vista «Hoy» está en hoy.js; aquí quedan el mini repaso y el temporizador, que también usa la lección. */
 /* mini repaso (pulso diario y «antes de seguir»): destapar y decir si lo recordabas */
 function miniRepaso(zona, tarjetas, origen, alTerminar) {
   if (!tarjetas.length) { zona.innerHTML = `<p class="suave peq">No hay tarjetas para evaluar todavía.</p>`; return; }
@@ -648,15 +589,6 @@ function miniRepaso(zona, tarjetas, origen, alTerminar) {
   };
   pintar();
 }
-function tarjetaTema(t) {
-  return `<div class="tarjeta tema-card" data-tema="${t.id}" style="${t.hecho ? "opacity:.6" : ""}">
-    <div class="ico" style="background:${t.color || "#888"}">${esc(t.icono || "•")}</div>
-    <div style="flex:1;min-width:0"><div class="suave peq">${esc(t.area)} › ${esc(t.modulo)}</div>
-      <h3>${esc(t.t)}</h3><div class="suave peq">${esc(t.d)}</div>
-      <div class="fila" style="margin-top:.35rem"><span class="etq">${esc(t.nivel_nombre)}</span>
-      ${t.tipo === "recuperar" ? `<span class="etq mal" title="${esc(t.motivo || "")}">♻️ ${esc(t.motivo ? "reforzar: " + t.motivo : "recuperar (lo olvidaste)")}</span>` : t.tipo === "extra" ? `<span class="etq">➕ extra</span>` : ""}
-      ${t.hecho ? `<span class="etq bien">✓ hecho hoy</span>` : t.lista ? `<span class="etq bien">lección lista</span>` : t.preparando ? `<span class="etq medio">preparándose…</span>` : `<span class="etq">se prepara al abrir</span>`}</div></div></div>`;
-}
 let pomoT = null;
 function pomodoro(bloque) {
   const reloj = $("#reloj"); if (!reloj) return;
@@ -678,7 +610,7 @@ function pomodoro(bloque) {
 // En Tu ruta solo aparecen las áreas ACTIVAS (prioridad > 0 en Ajustes, o metas activas).
 const esMia = (a, yo) => (yo.areas || []).includes(a.id);
 const esActiva = (a, yo) => esMia(a, yo) && (yo.prioridad?.[a.id] ?? 0) > 0;
-const SIN_AREAS = `No tienes áreas activas en Tu ruta. Activa áreas en <a href="#/ajustes">⚙️ Ajustes</a> o crea una meta en <a href="#/objetivos">🎯 Objetivos</a>.`;
+const SIN_AREAS = `No tienes áreas activas en Tu ruta. Activa áreas en <a href="#/ajustes">Ajustes</a> o crea una meta en <a href="#/objetivos">Objetivos</a>.`;
 const porGrupo = (as) => { const g = {}; as.forEach((a) => (g[a.grupo] = g[a.grupo] || []).push(a)); return g; };
 
 VISTAS.ruta = async ([areaId]) => {
@@ -691,12 +623,12 @@ VISTAS.ruta = async ([areaId]) => {
     const prio = (a) => yo.prioridad?.[a.id] ?? 0;
     const temasDe = (a) => a.modulos.reduce((s, m) => s + m.temas.length, 0);
 
-    vista.innerHTML = `<div class="fila entre"><h1 style="margin:0">🗺️ Tu ruta</h1>
-        <button class="btn peq" onclick="ir('ajustes')">⚙️ Activar o pausar áreas (${activas.length})</button></div>
+    vista.innerHTML = `<div class="fila entre"><h1 style="margin:0">Tu ruta</h1>
+        <button class="btn peq" onclick="ir('ajustes')">Activar o pausar áreas (${activas.length})</button></div>
       <p class="suave peq" style="margin:.35rem 0 .7rem">De lo más básico a la frontera. Solo se muestran tus áreas activas; las pausadas se gestionan en Ajustes.</p>
-      <div class="fila" style="margin-bottom:.6rem"><button class="btn peq" onclick="ir('pruebas')">📝 Mis pruebas de nivel</button>
-        <button class="btn peq" id="btnProfundizar" title="Reescribe a fondo, en segundo plano, las lecciones de versiones antiguas">📚 Profundizar lecciones antiguas</button><span id="profEstado" class="suave peq"></span></div>
-      <details class="tarjeta" id="extCaja" style="padding:.7rem 1rem"><summary style="cursor:pointer"><b>📥 Ya estudié cosas fuera de la Academia</b> <span class="suave peq">(Coursera, Platzi, universidad…)</span></summary>
+      <div class="fila" style="margin-bottom:.6rem"><button class="btn peq" onclick="ir('pruebas')">Mis pruebas de nivel</button>
+        <button class="btn peq" id="btnProfundizar" title="Reescribe a fondo, en segundo plano, las lecciones de versiones antiguas">Profundizar lecciones antiguas</button><span id="profEstado" class="suave peq"></span></div>
+      <details class="tarjeta" id="extCaja" style="padding:.7rem 1rem"><summary style="cursor:pointer"><b>Ya estudié cosas fuera de la Academia</b> <span class="suave peq">(Coursera, Platzi, universidad…)</span></summary>
         <p class="suave peq">Pega la lista de cursos o materias que terminaste: la IA los relaciona con tu ruta y te propone pruebas de nivel.</p>
         <textarea id="extTexto" placeholder="Ej.: Coursera — Machine Learning Specialization (Stanford), terminada"></textarea>
         <div class="fila" style="margin-top:.4rem"><button class="btn pri" id="extBtn">Relacionar con mi ruta</button></div><div id="extRes"></div></details>
@@ -773,15 +705,15 @@ VISTAS.ruta = async ([areaId]) => {
       const gs = [...new Set([...(d.grupos || ["Ingenierías", "Ciencias básicas", "Humanidades", "Ciencias sociales", "Negocios", "Idiomas", "Artes", "Salud", "Otros"]), a.grupo].filter(Boolean))];
       return `<div class="fila" style="margin-bottom:.6rem"><span class="etq">área creada por ti</span>
         <select id="grupoArea" aria-label="Grupo del área" style="width:auto;min-height:34px;padding:.25rem .5rem;font-size:.86rem">${gs.map((g) => `<option value="${esc(g)}" ${g === a.grupo ? "selected" : ""}>${esc(g)}</option>`).join("")}</select>
-        <button class="btn peq fantasma" id="quitarArea">🗑 Quitar esta área</button></div>`;
+        <button class="btn peq fantasma" id="quitarArea">Quitar esta área</button></div>`;
     })() : ""}
     <div class="subnav">
-      <button data-tab="modulos">🗺️ Módulos (${a.modulos.length})</button>
-      <button data-tab="viva">🔭 Ruta viva</button>
-      <button data-tab="recursos">📚 Recursos y lecturas</button>
+      <button data-tab="modulos">Módulos (${a.modulos.length})</button>
+      <button data-tab="viva">Ruta viva</button>
+      <button data-tab="recursos">Recursos y lecturas</button>
     </div>
     <section data-tab-panel="modulos">
-      ${a.modulos.some((m) => m.dominio < 0.8) ? `<div class="tarjeta"><div class="fila entre"><div><b>🎯 Ubícame en esta área</b><div class="suave peq">3-4 pruebas de nivel en búsqueda binaria para empezar donde de verdad estás.</div></div><button class="btn pri peq" id="ubicarme">Empezar</button></div></div>` : ""}
+      ${a.modulos.some((m) => m.dominio < 0.8) ? `<div class="tarjeta"><div class="fila entre"><div><b>Ubícame en esta área</b><div class="suave peq">3-4 pruebas de nivel en búsqueda binaria para empezar donde de verdad estás.</div></div><button class="btn pri peq" id="ubicarme">Empezar</button></div></div>` : ""}
       <div class="barra-filtros">
         <input type="search" id="mBuscar" placeholder="🔍 Buscar módulo o tema…" value="${esc(mf.q)}">
         <select id="mNivel" aria-label="Filtrar por nivel"><option value="">Todos los niveles</option>
@@ -800,8 +732,8 @@ VISTAS.ruta = async ([areaId]) => {
     </section>
     <section data-tab-panel="viva" hidden><div id="rutaViva"></div></section>
     <section data-tab-panel="recursos" hidden>
-      ${a.recursos.length ? `<div class="tarjeta"><b>📚 Recursos verificados y gratuitos</b><ul>${a.recursos.map((r) => `<li><a href="${escUrl(r.u)}" target="_blank" rel="noopener">${esc(r.t)}</a></li>`).join("")}</ul></div>` : ""}
-      ${a.objetivo ? "" : `<div id="recoRuta"></div>`}
+      ${a.recursos.length ? `<div class="tarjeta"><b>Recursos verificados y gratuitos del área</b><ul>${a.recursos.map((r) => `<li><a href="${escUrl(r.u)}" target="_blank" rel="noopener">${esc(r.t)}</a></li>`).join("")}</ul></div>` : ""}
+      <div id="recoRuta"></div>
     </section>`;
 
   let emCache = null;
@@ -831,12 +763,13 @@ VISTAS.ruta = async ([areaId]) => {
           <div class="barra-prog" style="margin-top:.4rem"><i style="width:${m.dominio * 100}%;background:${a.color}"></i></div>
           ${m.pre.length ? `<div class="suave peq" style="margin-top:.3rem">Requiere: ${m.pre.map(nombreModulo).join(", ")}</div>` : ""}</summary>
         <ul class="temas">${m.temas.map((t) => `<li data-tema="${t.id}"><span class="punto ${t.estado}"></span><span style="flex:1">${esc(t.t)}<br><span class="suave peq">${esc(t.d)}</span></span>${t.memoria != null && t.memoria < 0.7 ? `<span class="etq medio" title="Memoria actual de sus tarjetas: ${Math.round(t.memoria * 100)} %">🧠 ${Math.round(t.memoria * 100)} %</span>` : ""}</li>`).join("")}</ul>
+        ${(m.lecturas && m.lecturas.length) ? `<div class="mod-lecturas"><b>Libros y lecturas de este módulo</b><ul>${m.lecturas.map((l) => `<li>${TIPO_LECTURA[l.tipo] || "🔗"} <a href="${escUrl(l.u)}" target="_blank" rel="noopener">${esc(l.t)}</a>${l.autores || l.anio ? ` <span class="suave peq">· ${esc([l.autores, l.anio].filter(Boolean).join(", "))}</span>` : ""}${l.por_que ? `<br><span class="suave peq">${esc(l.por_que)}</span>` : ""}</li>`).join("")}</ul></div>` : `<div class="suave peq" style="margin-top:.5rem">📚 Sin libros ni lecturas propias aún en este módulo: usa «🔄 Actualizar ruta» en Ruta viva.</div>`}
         <div class="fila" style="margin-top:.6rem">
-          ${m.dominio < 1 ? `<button class="btn peq" data-prueba="${m.ref}">⚡ Prueba de nivel (saltar módulo)</button>` : `<span class="etq bien">✓ Completo</span>`}
-          ${a.idioma ? "" : `<button class="btn peq fantasma" data-ciencia="${m.ref}" data-titulo="${esc(m.t)}">🔬 Investigación científica</button>`}</div>
+          ${m.dominio < 1 ? `<button class="btn peq" data-prueba="${m.ref}">Prueba de nivel (saltar módulo)</button>` : `<span class="etq bien">✓ Completo</span>`}
+          ${a.idioma ? "" : `<button class="btn peq fantasma" data-ciencia="${m.ref}" data-titulo="${esc(m.t)}">Investigación científica</button>`}</div>
         <div class="fila" style="margin-top:.4rem">
-          <button class="btn peq" data-preparar-mod="${m.ref}">📥 Preparar todo el módulo</button>
-          ${a.idioma ? "" : `<button class="btn peq" data-maxima-mod="${m.ref}">🔬 Todo a máxima profundidad</button>`}
+          <button class="btn peq" data-preparar-mod="${m.ref}">Preparar todo el módulo</button>
+          ${a.idioma ? "" : `<button class="btn peq" data-maxima-mod="${m.ref}">Todo a máxima profundidad</button>`}
           <span class="suave peq" data-estado-mod="${m.ref}"></span></div>
       </details>`).join("")}`).join("") : `<p class="vacio">Ningún módulo coincide con el filtro.</p>`;
     $$("[data-preparar-mod]", vista).forEach((b) => (b.onclick = async (e) => {
@@ -867,7 +800,7 @@ VISTAS.ruta = async ([areaId]) => {
   activarSubnav(vista, "areaTab", "modulos");
   if ($("#ubicarme")) $("#ubicarme").onclick = () => ubicarme(a);
   montarRutaViva($("#rutaViva"), a.objetivo ? { objetivo: a.objetivo } : { area: a.id });
-  if (!a.objetivo) montarRecomendaciones($("#recoRuta"), "area=" + encodeURIComponent(a.id), "de esta ruta");
+  montarRecomendaciones($("#recoRuta"), "area=" + encodeURIComponent(a.id), "de toda esta ruta", true);
   if ($("#grupoArea")) $("#grupoArea").onchange = async (e) => {
     const r = await api("area/grupo", { id: a.id, grupo: e.target.value }).catch((err) => ({ error: err.message }));
     if (r.error) return aviso(r.error);
@@ -889,7 +822,7 @@ function nombreModulo(ref) {
 
 async function pruebaNivel(ref, alTerminar, titulo, nueva) {
   // La prueba vive en el servidor: se puede cerrar la ventana, cambiar de equipo y retomarla (📝 Mis pruebas).
-  modal(`<h2>⚡ Prueba de nivel${titulo ? ` <span class="suave peq">· ${esc(titulo)}</span>` : ""}</h2><p class="suave peq">${esc(nombreModulo(ref))}</p><p id="pnEstado"><span class="cargando"></span> Buscando tu prueba…</p><div id="pnCuerpo" data-ref="${esc(ref)}"></div>`);
+  modal(`<h2>Prueba de nivel${titulo ? ` <span class="suave peq">· ${esc(titulo)}</span>` : ""}</h2><p class="suave peq">${esc(nombreModulo(ref))}</p><p id="pnEstado"><span class="cargando"></span> Buscando tu prueba…</p><div id="pnCuerpo" data-ref="${esc(ref)}"></div>`);
   try {
     const r0 = await api("prueba", { ref, nueva: !!nueva });
     if (r0.error) throw new Error(r0.error);
@@ -954,7 +887,7 @@ function mostrarResultadoPrueba(res, alTerminar, ref) {
     ${res.pasados.length ? `<p>✅ <b>Marcados como sabidos (${res.pasados.length}):</b></p><ul class="temas">${res.pasados.map((t) => `<li style="cursor:default"><span class="punto probado"></span>${esc(t.t)}</li>`).join("")}</ul>` : ""}
     ${res.pendientes.length ? `<p>⬜ <b>Te faltan (${res.pendientes.length})</b> — quedan pendientes en tu ruta:</p><ul class="temas">${res.pendientes.map((t) => `<li data-tema="${t.id}"><span class="punto"></span><span style="flex:1">${esc(t.t)}</span><span class="etq">${t.bien}/${t.total}</span></li>`).join("")}</ul>` : ""}
     <div class="fila" style="margin-top:.8rem">${alTerminar ? `<button class="btn pri" id="pnSeguirUb">Continuar la ubicación →</button>` : `<button class="btn pri" onclick="cerrarModal();enrutar()">Seguir</button>`}
-      ${!res.aprobado && !alTerminar ? `<button class="btn" id="pnOtra">🔄 Otra prueba con preguntas nuevas</button>` : ""}</div>`, (cx) => {
+      ${!res.aprobado && !alTerminar ? `<button class="btn" id="pnOtra">Otra prueba con preguntas nuevas</button>` : ""}</div>`, (cx) => {
     if (alTerminar) $("#pnSeguirUb", cx).onclick = () => alTerminar(res);
     if ($("#pnOtra", cx)) $("#pnOtra", cx).onclick = () => pruebaNivel(ref, null, null, true);
     $$("[data-tema]", cx).forEach((li) => (li.onclick = () => { cerrarModal(); ir("tema/" + li.dataset.tema); }));
@@ -964,7 +897,7 @@ VISTAS.pruebas = async () => {
   if (!E.mapa) { const m = await api("mapa"); E.mapa = m.areas; }
   const d = await api("pruebas");
   const pf = E.pruebasFiltro || (E.pruebasFiltro = { tab: "todas", q: "" });
-  vista.innerHTML = `<h1>📝 Mis pruebas de nivel</h1><p class="suave">Las pruebas viven en el servidor: si cierras la ventana o cambias de equipo, las retomas aquí donde ibas.</p>
+  vista.innerHTML = `<h1>Mis pruebas de nivel</h1><p class="suave">Las pruebas viven en el servidor: si cierras la ventana o cambias de equipo, las retomas aquí donde ibas.</p>
     ${d.preparando.map((x) => `<div class="tarjeta"><span class="cargando"></span> <b>${esc(x.modulo)}</b> · ${esc(textoEstado(x.trabajo))}</div>`).join("")}
     ${d.listas.length || d.terminadas.length ? `<div class="barra-filtros">
       <input type="search" id="prQ" placeholder="🔍 Buscar módulo o área…" value="${esc(pf.q)}">
@@ -1040,18 +973,19 @@ function autorLeccion(modelo) {
 }
 
 // 📚 Lecturas y 📰 noticias recomendadas (sin IA: lo calcula el servidor con lo que ya hay en la base).
-const TIPO_LECTURA = { paper: "🔬", libro: "📘", curso: "🎓", informe: "📄", norma: "📏", web: "🔗" };
-async function montarRecomendaciones(caja, consulta, deQue) {
+const TIPO_LECTURA = { paper: "🔬", libro: "📘", manual: "📘", curso: "🎓", informe: "📄", norma: "📏", web: "🔗" };
+async function montarRecomendaciones(caja, consulta, deQue, abierto = false) {
   if (!caja) return;
-  caja.innerHTML = `<details class="tarjeta" style="margin-top:.6rem"><summary><b>📚 Lecturas y 📰 noticias recomendadas</b> <span class="suave peq">${esc(deQue)}</span></summary><div class="recoCuerpo"><span class="cargando"></span></div></details>`;
+  caja.innerHTML = `<details class="tarjeta" style="margin-top:.6rem"${abierto ? " open" : ""}><summary><b>Libros, lecturas y 📰 noticias recomendadas</b> <span class="suave peq">${esc(deQue)}</span></summary><div class="recoCuerpo"><span class="cargando"></span></div></details>`;
   const cuerpo = caja.querySelector(".recoCuerpo");
   try {
     const r = await api("recomendaciones?" + consulta);
     const lect = r.lecturas || [], nots = r.noticias || [];
-    cuerpo.innerHTML = `<h3 style="margin:.4rem 0">📚 Para leer</h3>
-      ${lect.length ? `<ul>${lect.map((l) => `<li>${TIPO_LECTURA[l.tipo] || "🔗"} <a href="${escUrl(l.u)}" target="_blank" rel="noopener">${esc(l.t)}</a>${l.detalle ? ` <span class="suave peq">· ${esc(l.detalle)}</span>` : ""}</li>`).join("")}</ul>`
-        : `<p class="suave peq">Aún no hay lecturas: aparecen a medida que se escriben las lecciones de este módulo.</p>`}
-      <h3 style="margin:.6rem 0 .4rem">📰 Noticias del último mes</h3>
+    const liLect = (l) => `<li>${TIPO_LECTURA[l.tipo] || "🔗"} <a href="${escUrl(l.u)}" target="_blank" rel="noopener">${esc(l.t)}</a>${l.detalle ? ` <span class="suave peq">· ${esc(l.detalle)}</span>` : ""}</li>`;
+    cuerpo.innerHTML = `<h3 style="margin:.4rem 0">Para leer (${lect.length})</h3>
+      ${lect.length ? `<ul>${lect.map(liLect).join("")}</ul>`
+        : `<p class="suave peq">Aún no hay lecturas: usa «🔄 Actualizar ruta» en Ruta viva o escribe lecciones de esta área.</p>`}
+      <h3 style="margin:.6rem 0 .4rem">Noticias del último mes</h3>
       ${nots.length ? `<ul>${nots.map((n) => `<li>${n.relacionada ? "⭐ " : ""}<a href="#/noticia/${encodeURIComponent(n.id)}">${esc(n.titulo)}</a> <span class="suave peq">· ${esc(n.fuente || "")} · ${new Date(n.publicada * 1000).toLocaleDateString(LOC)}</span>${n.como ? `<br><span class="suave peq">${esc(n.como)}</span>` : ""}</li>`).join("")}</ul>
         ${nots.some((n) => n.relacionada) ? `<p class="suave peq">⭐ = comparte palabras con este tema.</p>` : ""}`
         : `<p class="suave peq">${esc(r.aviso_noticias || "No hay noticias analizadas de esta área en el último mes.")}</p>`}`;
@@ -1065,21 +999,22 @@ function pintarLeccion(d) {
   const webs = L.fuentes.filter((f) => f.tipo !== "paper"), papers = L.fuentes.filter((f) => f.tipo === "paper");
   const objetivos = objetivosLeccion(L.contenido);
   const fecha = new Date(L.creado * 1000).toLocaleDateString(LOC);
-  c.innerHTML = `${L.version < 2 && !d.area.idioma ? `<div class="tarjeta" style="border-color:var(--medio)"><b>📄 Esta es la versión corta de la lección.</b>
+  c.innerHTML = `${L.version < 2 && !d.area.idioma ? `<div class="tarjeta" style="border-color:var(--medio)"><b>Esta es la versión corta de la lección.</b>
       <p class="suave peq" style="margin:.3rem 0">La versión a fondo divide el tema en 4-6 partes con teoría, derivaciones, ejemplos resueltos, casos límite, documentos científicos y un caso integrador. Tu avance y tus tarjetas se conservan.</p>
-      <button class="btn pri peq" id="btnAFondo">🔬 Reescribirla a fondo</button></div>` : ""}
+      <button class="btn pri peq" id="btnAFondo">Reescribirla a fondo</button></div>` : ""}
     ${!L.completa || d.trabajo ? `<div class="tarjeta" id="escribiendoBanner" style="border-color:var(--acento)"><span class="cargando"></span> <b>La IA sigue escribiendo esta lección.</b> <span class="suave peq" id="escribiendoFase">Las partes nuevas aparecen abajo solas mientras lees.</span></div>` : ""}
     <div id="diagCaja"></div><div id="barraLectura"></div>
     <article class="tarjeta leccion" id="textoLeccion"></article>
     ${d.comparacion ? `<div class="suave peq">${textoComparacionLeccion(d.comparacion)}</div>` : ""}
     <div class="suave peq">Lección escrita ${autorLeccion(L.modelo)} el ${fecha}${webs.length ? ` con ${webs.length} fuentes web` : ""}${papers.length ? ` y ${papers.length} documentos científicos` : ""}${d.marcador ? ` · ${d.marcador.lista ? (d.marcador.puede_actualizar ? "lista para actualizar si lo pides" : `próxima actualización sugerida: ${new Date(d.marcador.puede_actualizar_desde * 1000).toLocaleDateString(LOC)}`) : "pendiente de completar"}` : ""}. Contrasta con los recursos del área si algo no cuadra.</div>
-    ${papers.length ? `<details class="tarjeta" style="margin-top:.6rem" open><summary><b>🔬 Documentos científicos usados (OpenAlex)</b></summary><ol>${papers.map((f) => `<li><b>[${esc(f.n || "")}]</b> ${esc(f.autores || "")} (${esc(f.anio || "")}). <a href="${escUrl(f.url)}" target="_blank" rel="noopener">${esc(f.titulo)}</a>. <i>${esc(f.revista || "")}</i> · ${f.citas} citas${f.abierto ? ` · <a href="${escUrl(f.abierto)}" target="_blank" rel="noopener">texto libre</a>` : ""}</li>`).join("")}</ol></details>` : ""}
-    ${webs.length ? `<details class="tarjeta" style="margin-top:.6rem"><summary><b>🔎 Fuentes web consultadas</b></summary><ol>${webs.map((f) => `<li>${fiab(f)} <a href="${escUrl(f.url)}" target="_blank" rel="noopener">${esc(f.titulo || f.url)}</a></li>`).join("")}</ol></details>` : ""}
+    ${papers.length ? `<details class="tarjeta" style="margin-top:.6rem" open><summary><b>Documentos científicos usados (OpenAlex)</b></summary><ol>${papers.map((f) => `<li><b>[${esc(f.n || "")}]</b> ${esc(f.autores || "")} (${esc(f.anio || "")}). <a href="${escUrl(f.url)}" target="_blank" rel="noopener">${esc(f.titulo)}</a>. <i>${esc(f.revista || "")}</i> · ${f.citas} citas${f.abierto ? ` · <a href="${escUrl(f.abierto)}" target="_blank" rel="noopener">texto libre</a>` : ""}</li>`).join("")}</ol></details>` : ""}
+    ${webs.length ? `<details class="tarjeta" style="margin-top:.6rem"><summary><b>Fuentes web consultadas</b></summary><ol>${webs.map((f) => `<li>${fiab(f)} <a href="${escUrl(f.url)}" target="_blank" rel="noopener">${esc(f.titulo || f.url)}</a></li>`).join("")}</ol></details>` : ""}
     <div id="recoLeccion"></div>
     <div id="verifLeccion"></div>
+    <div id="calidadLeccion"></div>
     <div class="tarjeta"><h2 style="margin-top:0">1️⃣ ¿Lo leíste con calma?</h2>
       <p class="suave peq">${preparando ? "La IA está creando las tarjetas y el quiz (1-3 min); mientras tanto, lee." : `Al marcarlo se agregan ${ej.tarjetas.length} tarjetas a tu repaso espaciado (FSRS): te las pregunta justo antes de que las olvides.`}</p>
-      <button class="btn pri" id="btnVisto" ${preparando ? "disabled" : ""}>✅ Estudiado: agregar tarjetas</button></div>
+      <button class="btn pri" id="btnVisto" ${preparando ? "disabled" : ""}>Estudiado: agregar tarjetas</button></div>
     <div class="tarjeta"><h2 style="margin-top:0">2️⃣ Ponte a prueba</h2><p class="suave peq">Recuperar de memoria es lo que fija el aprendizaje (más que releer). 80 % o más = tema dominado.</p><div id="quiz"></div></div>
     <div class="tarjeta" id="practica"><h2 style="margin-top:0">3️⃣ Práctica: entrega tus ejercicios</h2>
       <p class="suave peq">Los enunciados están arriba, en la sección <b>«🏋️ Practica tú»</b> de la lección. Resuélvelos <b>sin abrir la solución</b> y entrégalos aquí: escrito, con una foto de tu cuaderno de papel, o a mano con el S Pen. La IA corrige paso a paso. Puedes entregar cada ejercicio las veces que quieras: cada entrega queda guardada como una versión nueva.</p>
@@ -1091,28 +1026,29 @@ function pintarLeccion(d) {
         <li><b>Un ejemplo tuyo</b> (distinto a los de la lección).</li><li><b>Una analogía</b> con algo cotidiano.</li>
         <li><b>¿Dónde se usa?</b> En ingeniería, negocios o la vida diaria, y <b>un error común</b> que hay que evitar.</li></ol>
         ${objetivos.length ? `<b class="peq">Y cubrir los objetivos de esta lección:</b><ul class="peq">${objetivos.map((o) => `<li>${esc(o)}</li>`).join("")}</ul>` : ""}</div>
-      <div class="fila" style="margin:.4rem 0"><button class="btn peq" id="plantillaF">📝 Usar plantilla con estas preguntas</button></div>
+      <div class="fila" style="margin:.4rem 0"><button class="btn peq" id="plantillaF">Usar plantilla con estas preguntas</button></div>
       <textarea id="feynman" style="min-height:220px" placeholder="Explícalo aquí con tus palabras…"></textarea>
       <div class="fila" style="margin-top:.5rem"><button class="btn pri" id="btnFeynman">Corregir mi explicación</button>
-      <button class="btn" onclick="ir('cuaderno/nueva?tema=${d.tema.id}')">✍️ Explicarlo a mano (S Pen)</button></div><div id="feynmanRes"></div></div>
+      <button class="btn" onclick="ir('cuaderno/nueva?tema=${d.tema.id}')">Explicarlo a mano (S Pen)</button></div><div id="feynmanRes"></div></div>
     <div id="codigoCaja"></div>
     <div id="dominioCaja"></div>
-    <details class="tarjeta"><summary><b>🎤 Que te examinen en vivo (Hermes)</b></summary>
+    <details class="tarjeta"><summary><b>Que te examinen en vivo (Hermes)</b></summary>
       <p class="suave peq">Por Telegram, tu tutor puede <b>examinarte</b> sobre este tema con preguntas abiertas: te pregunta, esperas tu respuesta, repregunta hacia tu error con pistas (sin darte la respuesta) y deja la evidencia aquí
         (métrica «preguntas del tutor resueltas sin pistas»). Escríbele: <code>examíname de ${esc(d.tema.t)}</code></p></details>
     ${!d.area.idioma && L.completa ? (L.version >= 3
       ? `<div class="tarjeta"><span class="etq bien">🔬 Máxima profundidad</span> <span class="suave peq">Esta lección ya está en su versión más profunda.</span></div>`
-      : `<div class="tarjeta"><b>🔬 ¿Quieres más profundidad?</b><p class="suave peq">La IA la reescribe en 6-8 partes, con más fuentes y documentos científicos, la demostración o derivación completa de cada resultado, de dónde viene cada idea y 8 ejercicios. Tarda 1-1.5 h (de fondo); la actual queda como versión anterior.</p>
-        <button class="btn peq" id="btnMaxima">🔬 Cargar a máxima profundidad</button></div>`) : ""}
+      : `<div class="tarjeta"><b>¿Quieres más profundidad?</b><p class="suave peq">La IA la reescribe en 6-8 partes, con más fuentes y documentos científicos, la demostración o derivación completa de cada resultado, de dónde viene cada idea y 8 ejercicios. Tarda 1-1.5 h (de fondo); la actual queda como versión anterior.</p>
+        <button class="btn peq" id="btnMaxima">Cargar a máxima profundidad</button></div>`) : ""}
     <div class="fila" style="margin:1rem 0">
       ${d.anterior ? `<button class="btn" onclick="ir('tema/${d.anterior}')">← Anterior</button>` : ""}
-      <button class="btn" onclick="ir('tutor?hilo=${encodeURIComponent(d.tema.id)}&tema=${d.tema.id}')">💬 Preguntar al tutor</button>
+      <button class="btn" onclick="ir('tutor?hilo=${encodeURIComponent(d.tema.id)}&tema=${d.tema.id}')">Preguntar al tutor</button>
       ${d.siguiente ? `<button class="btn pri" onclick="ir('tema/${d.siguiente}')">Siguiente →</button>` : ""}</div>
     <details class="tarjeta"><summary class="suave">Más opciones</summary><div class="fila" style="margin-top:.6rem">
       <button class="btn peq" id="btnDomino">Ya lo domino (marcar)</button>
-      ${L.completa && L.version >= 2 && !d.area.idioma ? `<button class="btn peq" id="btnComparar" title="Busca fuentes nuevas, las compara con lo que ya dice la lección y reescribe solo las partes que cambian">🔄 Actualizar (comparar y cambiar solo lo nuevo)</button>` : ""}
-      <button class="btn peq" id="btnRegenerar" title="Rehace la lección entera aunque no haya nada nuevo">⚡ Forzar: reescribir toda la lección</button>
-      ${L.anteriores ? `<button class="btn peq fantasma" id="btnAnterior">📜 Ver la versión anterior</button>` : ""}</div></details>`;
+      ${L.completa ? `<button class="btn peq" id="btnSoloEj" title="Rehace únicamente el quiz y las tarjetas usando la lección ya escrita">Regenerar solo quiz y tarjetas</button>` : ""}
+      ${L.completa && L.version >= 2 && !d.area.idioma ? `<button class="btn peq" id="btnComparar" title="Busca fuentes nuevas, las compara con lo que ya dice la lección y reescribe solo las partes que cambian">Actualizar (comparar y cambiar solo lo nuevo)</button>` : ""}
+      <button class="btn peq" id="btnRegenerar" title="Rehace la lección entera aunque no haya nada nuevo">Forzar: reescribir toda la lección</button>
+      ${L.anteriores ? `<button class="btn peq fantasma" id="btnAnterior">Ver la versión anterior</button>` : ""}</div></details>`;
   E.lecActual = d;
   repintarLeccion(d, L.contenido);
   LECT.iniciar($("#textoLeccion"), { tema: d.tema.id, area: d.area.id, metodo: "leccion", idioma: d.area.idioma || "es" });
@@ -1120,13 +1056,24 @@ function pintarLeccion(d) {
   if ($("#codigoCaja") && typeof montarCodigo === "function") montarCodigo(d.tema.id, $("#codigoCaja"));
   if ($("#dominioCaja") && typeof montarDominio === "function") montarDominio(d.tema.id, $("#dominioCaja"));
   if (L.completa && !d.area.idioma) { montarVerificacionLeccion(d); montarAportadas(d); }
+  if (d.calidad && d.calidad.length && $("#calidadLeccion")) {
+    const hs = d.calidad;
+    const graves = hs.filter((x) => x.gravedad === "alta").length;
+    const soloEj = hs.some((x) => ["pista_larga", "esquema_roto", "clave_dudosa", "ciego_adivina"].includes(x.tipo));
+    $("#calidadLeccion").innerHTML = `<details class="tarjeta" style="border-color:var(--${graves ? "mal" : "medio"})">
+      <summary><b>Control de calidad: ${hs.length} aviso(s)${graves ? ` (${graves} alta)` : ""}</b></summary>
+      <ul class="peq" style="margin:.45rem 0 .2rem;padding-left:1.2rem">${hs.slice(0, 6).map((x) => `<li><b>${esc(x.tipo)}</b> (${esc(x.gravedad)}): ${esc(x.detalle)}</li>`).join("")}</ul>
+      ${soloEj && L.completa ? `<button class="btn peq" id="btnCalidadEj" style="margin-top:.35rem">Regenerar solo quiz y tarjetas</button>` : ""}
+    </details>`;
+    if ($("#btnCalidadEj")) $("#btnCalidadEj").onclick = () => $("#btnSoloEj") && $("#btnSoloEj").click();
+  }
   $("#btnVisto").onclick = async () => {
     const r = await api("visto", { tema: d.tema.id });
     aviso(`✅ Guardado. ${r.tarjetas} tarjetas nuevas en tu repaso.`); $("#btnVisto").disabled = true; refrescarIA();
     const p = await api(`pulso?n=2&modo=sesion&tema=${encodeURIComponent(d.tema.id)}`);
     if (p.tarjetas.length) {
       const z = document.createElement("div"); z.className = "tarjeta"; z.style.borderColor = "var(--medio)";
-      z.innerHTML = `<b>⚡ Antes de seguir: 2 preguntas de otros temas</b><p class="suave peq">Intercalar lo viejo con lo nuevo fija mejor ambos (y mide tu memoria a corto plazo).</p><div class="zona"></div>`;
+      z.innerHTML = `<b>Antes de seguir: 2 preguntas de otros temas</b><p class="suave peq">Intercalar lo viejo con lo nuevo fija mejor ambos (y mide tu memoria a corto plazo).</p><div class="zona"></div>`;
       $("#btnVisto").closest(".tarjeta").after(z);
       miniRepaso($(".zona", z), p.tarjetas, "pulso", (bien, total) => {
         api("pulso", { bien, total, modo: "sesion" }); $(".zona", z).innerHTML = `<p>${bien}/${total} recordadas. Sigue con el quiz 👇</p>`; });
@@ -1139,6 +1086,15 @@ function pintarLeccion(d) {
     enrutar();
   };
   $("#btnRegenerar").onclick = () => reescribir(true);
+  if ($("#btnSoloEj")) $("#btnSoloEj").onclick = async () => {
+    $("#btnSoloEj").disabled = true;
+    const j = await api("leccion/ejercicios", { tema: d.tema.id });
+    aviso("🧩 Regenerando quiz y tarjetas en segundo plano…");
+    esperarTrabajo(j.id || j.trabajo?.id || j.trabajo, () => {}).then((res) => {
+      aviso(`✅ Quiz actualizado (${res?.quiz ?? "?"} preguntas, ${res?.tarjetas ?? "?"} tarjetas)`);
+      if (location.hash.includes(d.tema.id)) enrutar();
+    }).catch((er) => { if ($("#btnSoloEj")) $("#btnSoloEj").disabled = false; aviso("Error: " + er.message); });
+  };
   if ($("#btnComparar")) $("#btnComparar").onclick = async () => {
     $("#btnComparar").disabled = true;
     const j = await api("leccion", { tema: d.tema.id, comparar: true });
@@ -1156,7 +1112,7 @@ function pintarLeccion(d) {
   if ($("#btnAFondo")) $("#btnAFondo").onclick = () => reescribir(false);
   if ($("#btnAnterior")) $("#btnAnterior").onclick = async () => {
     const r = await api("leccion/anterior?tema=" + encodeURIComponent(d.tema.id));
-    modal(`<h2>📜 Versión anterior</h2><p class="suave peq">Escrita el ${new Date(r.creado * 1000).toLocaleDateString(LOC)}</p><div class="leccion" id="lecAnt"></div>`, () => pintarMd($("#lecAnt"), r.contenido, d.area.idioma));
+    modal(`<h2>Versión anterior</h2><p class="suave peq">Escrita el ${new Date(r.creado * 1000).toLocaleDateString(LOC)}</p><div class="leccion" id="lecAnt"></div>`, () => pintarMd($("#lecAnt"), r.contenido, d.area.idioma));
   };
   if (!L.completa || d.trabajo) {   // sigue escribiendo: se agregan las partes nuevas sin mover lo que estás leyendo
     let largo = L.contenido.length;
@@ -1175,7 +1131,7 @@ function pintarLeccion(d) {
     $("#quiz").innerHTML = `<p id="quizEspera"><span class="cargando"></span> Preparando quiz y tarjetas…</p>`;
     const jobQ = d.trabajo ? Promise.resolve({ trabajo: d.trabajo.id }) : api("leccion", { tema: d.tema.id });
     jobQ.then((j) => esperarTrabajo(j.trabajo, (t) => { const q = $("#quizEspera"); if (q) q.innerHTML = `<span class="cargando"></span> ${esc(textoEstado(t))}`; }))
-      .then(() => { if (E.temaActual === d.tema.id) refrescar(); }).catch((e) => { const q = $("#quizEspera"); if (q) q.textContent = "Error: " + e.message; });
+      .then(() => { if (E.temaActual === d.tema.id) refrescar(); }).catch((e) => { const q = $("#quizEspera"); if (q) q.innerHTML = `Error: ${esc(e.message)} <button class="btn peq" onclick="enrutar()">Reintentar</button>`; });
   } else pintarQuiz(d, ej.quiz || []);
   $("#btnFeynman").onclick = async () => {
     const txt = $("#feynman").value.trim(); if (txt.length < 40) return aviso("Escribe un poco más (al menos un párrafo)");
@@ -1232,7 +1188,7 @@ function repintarLeccion(d, contenido) {
     let fin = hPract.nextElementSibling;
     while (fin && fin.nextElementSibling && fin.nextElementSibling.tagName !== "H2") fin = fin.nextElementSibling;
     const b = document.createElement("button"); b.className = "btn pri"; b.style.margin = ".6rem 0";
-    b.textContent = "📤 Entregar mis soluciones (escrito, foto o a mano)";
+    b.textContent = "Entregar mis soluciones (escrito, foto o a mano)";
     b.onclick = () => $("#practica").scrollIntoView({ behavior: "smooth" });
     (fin || hPract).after(b);
   }
@@ -1304,8 +1260,8 @@ function adaptarLectura(d) {
   const barra = $("#barraLectura");
   if (barra) {
     barra.innerHTML = partes.length ? `<div class="tarjeta barra-lectura"><div class="fila entre">
-        <div class="chips"><button class="chip ${modo === "rapida" ? "activo" : ""}" data-modo-lect="rapida">🗺️ Vista previa</button><button class="chip ${modo === "esencial" ? "activo" : ""}" data-modo-lect="esencial">📗 Esencial</button><button class="chip ${esencial ? "" : "activo"}" data-modo-lect="completo">📚 Completo</button>
-          ${modo === "rapida" ? "" : `<button class="chip ${paso ? "activo" : ""}" id="pasoLect">👣 Paso a paso</button>`}</div>
+        <div class="chips"><button class="chip ${modo === "rapida" ? "activo" : ""}" data-modo-lect="rapida">Vista previa</button><button class="chip ${modo === "esencial" ? "activo" : ""}" data-modo-lect="esencial">Esencial</button><button class="chip ${esencial ? "" : "activo"}" data-modo-lect="completo">Completo</button>
+          ${modo === "rapida" ? "" : `<button class="chip ${paso ? "activo" : ""}" id="pasoLect">Paso a paso</button>`}</div>
         <span class="suave peq">≈ ${modo === "rapida" ? `${d.partes && d.partes.rapida ? Math.max(3, Math.round(contarPalabras(d.partes.rapida) / ((E.yo && E.yo.wpm) || 180))) : "10-15"} min (completa ${total})` : esencial ? `${visibles} min (completo ${total})` : `${total} min`} a tu ritmo</span></div>
       ${d.formato && d.formato.razon && !(E.yo.perfil.modo_lectura && E.yo.perfil.modo_lectura !== "auto") ? `<div class="suave peq" style="margin-top:.3rem">🧭 ${esc(d.formato.razon)}</div>` : ""}
       <div class="chips" style="margin-top:.4rem" ${modo === "rapida" ? "hidden" : ""}>${partes.map((s) => { const n = +s.dataset.parte, e = P.estados[n];
@@ -1325,12 +1281,12 @@ function pintarRapida(d, activa) {
   const txt = d.partes && d.partes.rapida;
   if (txt) {
     caja.innerHTML = `<div class="suave peq" style="margin-bottom:.5rem">🗺️ <b>Vista previa</b>: el mapa de la lección en 10 min (lo esencial de cada parte). Leerla antes ayuda a ubicar cada detalle después; para dominar el tema, sigue con <a href="javascript:void 0" data-a-completa>la lección completa paso a paso</a>. También sirve para repasar.</div><div id="rapidaTexto"></div>
-      <div class="fila" style="margin-top:.6rem"><button class="btn pri" data-a-completa>📚 Ahora la lección completa, paso a paso</button><button class="btn" id="rapidaQuiz">Ya la domino: ir al quiz</button></div>`;
+      <div class="fila" style="margin-top:.6rem"><button class="btn pri" data-a-completa>Ahora la lección completa, paso a paso</button><button class="btn" id="rapidaQuiz">Ya la domino: ir al quiz</button></div>`;
     pintarMd($("#rapidaTexto"), txt);
     $("#rapidaQuiz").onclick = () => { const b = $("#btnVisto"); if (b && !b.disabled) b.click(); $("#quiz").scrollIntoView({ behavior: "smooth" }); };
   } else {
-    caja.innerHTML = `<b>🗺️ Vista previa (10-15 min)</b><p class="suave peq">La IA condensa esta lección en lo esencial de cada parte, con un ejemplo mínimo y 3 preguntas: el mapa antes de estudiarla a fondo, y el repaso después. Tarda 1-2 min.</p>
-      <div class="fila"><button class="btn pri" id="rapidaGen">🗺️ Preparar la vista previa</button><button class="btn" data-a-completa>📚 Ir a la lección completa</button></div><div id="rapidaEstado" class="suave peq"></div>`;
+    caja.innerHTML = `<b>Vista previa (10-15 min)</b><p class="suave peq">La IA condensa esta lección en lo esencial de cada parte, con un ejemplo mínimo y 3 preguntas: el mapa antes de estudiarla a fondo, y el repaso después. Tarda 1-2 min.</p>
+      <div class="fila"><button class="btn pri" id="rapidaGen">Preparar la vista previa</button><button class="btn" data-a-completa>Ir a la lección completa</button></div><div id="rapidaEstado" class="suave peq"></div>`;
     $("#rapidaGen").onclick = async () => {
       $("#rapidaGen").disabled = true; const est = $("#rapidaEstado"); est.innerHTML = `<span class="cargando"></span> En cola…`;
       try {
@@ -1356,7 +1312,7 @@ function opcionesReex(d, n) {
   return `<p class="peq" style="margin:.5rem 0 .3rem">Te la explico de otra forma (la IA, ~1-3 min). Si quieres, di qué no entendiste:</p>
     <input type="text" class="duda-parte" placeholder="(Opcional) ¿Qué parte o qué palabra te trabó?">
     <div class="fila" style="margin-top:.4rem">${Object.entries(ESTILOS_REEX).map(([k, t]) => `<button class="btn peq" data-reex="${k}">${t}</button>`).join("")}
-      <button class="btn peq fantasma" onclick="ir('tutor?hilo=${encodeURIComponent(d.tema.id)}&tema=${d.tema.id}')">💬 Tutor</button></div><div class="reex-estado suave peq"></div>`;
+      <button class="btn peq fantasma" onclick="ir('tutor?hilo=${encodeURIComponent(d.tema.id)}&tema=${d.tema.id}')">Tutor</button></div><div class="reex-estado suave peq"></div>`;
 }
 function htmlReex(r) {
   return `<details class="tarjeta reex-caja" open><summary><b>${esc(ESTILOS_REEX[r.estilo] || r.estilo)}</b> <span class="suave peq">${new Date(r.fecha * 1000).toLocaleDateString(LOC)}${r.duda ? " · tu duda: " + esc(r.duda) : ""}</span></summary>
@@ -1418,7 +1374,7 @@ function ofrecerDiagnostico(d, quiz) {
   if (ops.length < 4 || P.diagnostico || Object.keys(P.estados || {}).length || ["dominado", "probado"].includes(av.estado)
       || (E.yo && E.yo.perfil.diagnostico_previo === false)) return;
   const primera = ops.filter((_, k) => k % 2 === 0).slice(0, 4), segunda = ops.filter((p) => !primera.includes(p)).slice(0, 4);
-  caja.innerHTML = `<div class="tarjeta" style="border-color:var(--acento)"><b>⚡ Antes de leer: ¿cuánto sabes ya?</b>
+  caja.innerHTML = `<div class="tarjeta" style="border-color:var(--acento)"><b>Antes de leer: ¿cuánto sabes ya?</b>
     <p class="suave peq" style="margin:.3rem 0">${primera.length} preguntas (~1 min). Si ya lo sabes, te ahorras la lectura${d.formato && d.formato.min_leccion ? ` (~${d.formato.min_leccion} min)` : ""}; si no, verás en qué partes enfocarte. Intentarlo antes de leer ayuda a recordar después, aunque falles.</p>
     <div class="fila"><button class="btn pri" id="diagEmpezar">Empezar</button><button class="btn fantasma" id="diagSaltar">Leer directamente</button></div><div id="diagZona"></div></div>`;
   $("#diagSaltar").onclick = () => { caja.innerHTML = ""; api("diagnostico", { tema: d.tema.id, bien: 0, total: 0, flojas: [] }); };
@@ -1473,15 +1429,15 @@ VISTAS.horizonte = async () => {
   const h = await api("horizonte");
   const foco = new Set(h.enfoque);
   const hf = E.horFiltro || (E.horFiltro = { q: "", soloAct: false, orden: "prioridad" });
-  vista.innerHTML = `<h1>🔭 Tu horizonte</h1>
+  vista.innerHTML = `<h1>Tu horizonte</h1>
     <p class="suave">No hay vida para aprenderlo todo, así que la Academia mide cuánto te cuesta de verdad cada meta y te muestra dónde rinde más tu tiempo.</p>
     <div class="stats">
       <div class="stat"><b>${h.ritmo.min_por_tema}<small class="suave"> min</small></b><span>por tema ${h.ritmo.medido ? "(medido)" : "(estimado)"}</span></div>
       <div class="stat"><b>${Math.round(h.minutos_meta)}</b><span>min/día de meta</span></div>
       <div class="stat"><b>${h.minutos_real ?? "—"}</b><span>min/día reales</span></div>
       <div class="stat"><b>${h.anios_junior_todo}<small class="suave"> años</small></b><span>todo a «profesional junior» a tu meta</span></div></div>
-    ${h.consejo.length ? `<div class="tarjeta" style="border-color:var(--medio)"><b>🧭 Lo que dicen tus números</b><ul class="consejos">${h.consejo.map((c) => `<li>${esc(c)}</li>`).join("")}</ul></div>` : ""}
-    <details class="tarjeta"><summary style="cursor:pointer"><b>🎯 Enfocarte</b> <span class="suave peq">(elegir prioridades rápidas)</span></summary>
+    ${h.consejo.length ? `<div class="tarjeta" style="border-color:var(--medio)"><b>Lo que dicen tus números</b><ul class="consejos">${h.consejo.map((c) => `<li>${esc(c)}</li>`).join("")}</ul></div>` : ""}
+    <details class="tarjeta"><summary style="cursor:pointer"><b>Enfocarte</b> <span class="suave peq">(elegir prioridades rápidas)</span></summary>
       <p class="suave peq" style="margin-top:.5rem">Marca las áreas en las que quieres avanzar rápido. Quedan en prioridad 3; las demás, en mantenimiento (0: solo repaso) o de fondo (1).</p>
       <div class="chips" style="flex-wrap:wrap">${h.areas.map((a) => `<button class="chip ${foco.has(a.id) ? "activo" : ""}" data-foco="${a.id}">${esc(a.icono || "")} ${esc(a.nombre)}</button>`).join("")}</div>
       <div class="fila" style="margin-top:.5rem"><select id="focoResto" style="width:auto"><option value="0">Las demás: mantenimiento (prioridad 0, solo repaso)</option><option value="1">Las demás: de fondo (prioridad 1)</option></select>
@@ -1539,7 +1495,7 @@ function ubicarme(a, todas = false, clave = null) {
   const siguiente = () => {
     if (st.lo > st.hi) {
       const alto = st.alto; st = null; guardar();
-      modal(`<h2>🎯 Ubicación lista</h2><p>${alto ? `Llegas al menos hasta <b>${esc(alto.t)}</b> (nivel ${alto.nivel} · ${NIVELES[alto.nivel]}): lo anterior quedó como sabido y tus lecciones nuevas empiezan desde ahí.` : "Lo mejor es empezar desde los fundamentos: ahí te espera tu ruta."}</p>
+      modal(`<h2>Ubicación lista</h2><p>${alto ? `Llegas al menos hasta <b>${esc(alto.t)}</b> (nivel ${alto.nivel} · ${NIVELES[alto.nivel]}): lo anterior quedó como sabido y tus lecciones nuevas empiezan desde ahí.` : "Lo mejor es empezar desde los fundamentos: ahí te espera tu ruta."}</p>
         <p class="suave peq">Si algo marcado como sabido no lo recuerdas, el chequeo semanal y el pulso lo detectan y lo devuelven al plan.</p><button class="btn pri" onclick="cerrarModal();enrutar()">Ver mi ruta</button>`);
       return;
     }
@@ -1553,14 +1509,14 @@ function ubicarme(a, todas = false, clave = null) {
   };
   api("ubicacion/estado?clave=" + encodeURIComponent(clave)).then((g) => {
     if (g.estado && g.estado.mods) {
-      modal(`<h2>🎯 Ubícame en ${esc(a.nombre)}</h2><p>Tienes una ubicación a medias (${g.estado.hechas} prueba(s) hechas${g.estado.alto ? `; llegas al menos hasta «${esc(g.estado.alto.t)}»` : ""}).</p>
+      modal(`<h2>Ubícame en ${esc(a.nombre)}</h2><p>Tienes una ubicación a medias (${g.estado.hechas} prueba(s) hechas${g.estado.alto ? `; llegas al menos hasta «${esc(g.estado.alto.t)}»` : ""}).</p>
         <div class="fila"><button class="btn pri" id="ubSeguir">Continuar donde iba</button><button class="btn" id="ubOtra">Empezar de nuevo</button></div>`, () => {
         $("#ubSeguir").onclick = () => { st = g.estado; siguiente(); };
         $("#ubOtra").onclick = () => { st = { mods: todos.map((m) => ({ ref: m.ref, t: m.t, nivel: m.nivel })), lo: 0, hi: todos.length - 1, hechas: 0, alto: null }; siguiente(); };
       });
       return;
     }
-    modal(`<h2>🎯 Ubícame en ${esc(a.nombre)}</h2><p>Te pongo ~${Math.ceil(Math.log2(todos.length + 1))} pruebas de nivel cortas, empezando por un módulo del medio: si lo superas, lo anterior queda como sabido y subo; si no, bajo. Así no estudias lo que ya sabes.</p>
+    modal(`<h2>Ubícame en ${esc(a.nombre)}</h2><p>Te pongo ~${Math.ceil(Math.log2(todos.length + 1))} pruebas de nivel cortas, empezando por un módulo del medio: si lo superas, lo anterior queda como sabido y subo; si no, bajo. Así no estudias lo que ya sabes.</p>
       <p class="suave peq">Cada prueba tarda 2-5 min en prepararse. Todo se guarda: si cierras, la ubicación y cada prueba se retoman donde ibas (también desde otro equipo).</p>
       <div class="fila"><button class="btn pri" id="ubEmpezar">Empezar</button><button class="btn fantasma" onclick="cerrarModal()">Ahora no</button></div>`, () => ($("#ubEmpezar").onclick = () => {
       st = { mods: todos.map((m) => ({ ref: m.ref, t: m.t, nivel: m.nivel })), lo: 0, hi: todos.length - 1, hechas: 0, alto: null }; siguiente(); }));
@@ -1573,7 +1529,7 @@ function htmlExterno(x) {
   if (!x.equivalencias.length) return `<p class="suave peq">La IA no encontró módulos de tu ruta que eso cubra.</p>`;
   return `<p class="suave peq">Verifica cada módulo con una prueba corta: si la pasas, no lo vuelves a estudiar.</p>${x.equivalencias.map((e) => `
     <div class="fila entre" style="border-top:1px solid var(--borde);padding:.4rem 0"><div style="min-width:0"><b>${esc(e.area)} › ${esc(e.modulo)}</b> <span class="etq">${"★".repeat(e.confianza)}${"☆".repeat(3 - e.confianza)}</span>
-      <div class="suave peq">${esc(e.curso)} — ${esc(e.nota)}</div></div><button class="btn peq" data-verif="${esc(e.ref)}">⚡ Verificar</button></div>`).join("")}`;
+      <div class="suave peq">${esc(e.curso)} — ${esc(e.nota)}</div></div><button class="btn peq" data-verif="${esc(e.ref)}">Verificar</button></div>`).join("")}`;
 }
 async function montarExterno() {
   const z = $("#extCaja"); if (!z) return;
@@ -1608,13 +1564,13 @@ async function montarPractica(d, tarea) {
     <select id="ejSel">${ejs.map((e) => `<option value="${e.n}">${esc(e.titulo)}${versiones[e.n] ? ` (${versiones[e.n]} entrega${versiones[e.n] > 1 ? "s" : ""})` : ""} — ${esc(e.enunciado.slice(0, 70))}…</option>`).join("")}
       <option value="otro">Otro / todo junto…</option></select>
     <input type="text" id="ejOtro" placeholder="¿Qué entregas? (ej.: «ejercicios 1 y 2», «reto final»)" hidden style="margin-top:.4rem">
-    <div class="chips" style="margin:.7rem 0 .4rem"><button class="chip activo" data-modo="texto">✍️ Escribir</button><button class="chip" data-modo="foto">📷 Foto o imagen</button><button class="chip" data-modo="mano">🖊️ A mano (S Pen)</button></div>
+    <div class="chips" style="margin:.7rem 0 .4rem"><button class="chip activo" data-modo="texto">Escribir</button><button class="chip" data-modo="foto">Foto o imagen</button><button class="chip" data-modo="mano">A mano (S Pen)</button></div>
     <div data-panel="texto"><textarea id="entTexto" placeholder="Tu solución: planteamiento, procedimiento y resultado (con unidades)…"></textarea></div>
     <div data-panel="foto" hidden><input type="file" id="entFoto" accept="image/*" style="min-height:auto"><img id="entPrev" hidden style="max-width:100%;margin-top:.5rem;border-radius:8px;border:1px solid var(--borde)" alt="">
       <textarea id="entNota" placeholder="(Opcional) algo que quieras aclarar" style="min-height:60px;margin-top:.4rem"></textarea></div>
     <div data-panel="mano" hidden><p class="peq">Se abre el cuaderno ligado a este ejercicio; al terminar pulsa <b>«📤 Guardar y entregar»</b>.</p>
-      <button class="btn" id="entMano">✍️ Abrir el cuaderno para este ejercicio</button></div>
-    <div class="fila" style="margin-top:.6rem" id="entBotonFila"><button class="btn pri" id="entEnviar">📤 Entregar y corregir</button><span id="entEstado" class="suave peq"></span></div>
+      <button class="btn" id="entMano">Abrir el cuaderno para este ejercicio</button></div>
+    <div class="fila" style="margin-top:.6rem" id="entBotonFila"><button class="btn pri" id="entEnviar">Entregar y corregir</button><span id="entEstado" class="suave peq"></span></div>
     <h3 style="margin-bottom:.3rem">Tus entregas</h3><div id="entLista">${listaEntregas(r.entregas, ejs)}</div>`;
   let modo = "texto", fotoData = null;
   const ejercicio = () => ($("#ejSel").value === "otro" ? ($("#ejOtro").value.trim() || "otro") : $("#ejSel").value);
@@ -1668,8 +1624,8 @@ function listaEntregas(lista, ejs) {
         <details><summary class="peq"><b>Corrección paso a paso</b></summary><div class="leccion peq">${md(ev.correccion)}</div></details>
         ${e.tipo !== "texto" ? `<details><summary class="peq">Lo que la IA leyó de tu entrega</summary><div class="leccion peq">${md(ev.transcripcion)}</div></details>` : ""}
         ${ev.siguiente ? `<p>👉 ${esc(ev.siguiente)}</p>` : ""}</div>` : ""}
-      <div class="fila" style="margin-top:.5rem"><button class="btn peq" data-nueva-version="${esc(e.ejercicio)}">📤 Entregar nueva versión</button>
-        <button class="btn peq fantasma" data-recorregir="${e.id}">🔄 Corregir de nuevo</button><button class="btn peq fantasma" data-borrar-ent="${e.id}">🗑</button></div></details>`;
+      <div class="fila" style="margin-top:.5rem"><button class="btn peq" data-nueva-version="${esc(e.ejercicio)}">Entregar nueva versión</button>
+        <button class="btn peq fantasma" data-recorregir="${e.id}">Corregir de nuevo</button><button class="btn peq fantasma" data-borrar-ent="${e.id}">🗑</button></div></details>`;
   }).join("");
 }
 async function seguirCorreccion(trabajo, d, tarea) {
@@ -1708,7 +1664,7 @@ function pintarQuiz(d, quiz) {
   const cuentan = quiz.map((_, i) => !vistas.has(i));
   const nuevas = cuentan.filter(Boolean).length;
   if (nuevas < 3) cuentan.fill(true);
-  c.innerHTML = (vistas.size ? `<p class="suave peq">${nuevas >= 3 ? `Las ${vistas.size} preguntas que respondiste antes de leer están marcadas y <b>no cuentan</b> en la nota (ya viste su respuesta).` : `Ya viste casi todas estas preguntas en el diagnóstico: la nota sale inflada. Para medirte de verdad crea una <b>🏋️ tarea de quiz</b> con preguntas nuevas (🔁 Repasar).`}</p>` : "") +
+  c.innerHTML = (vistas.size ? `<p class="suave peq">${nuevas >= 3 ? `Las ${vistas.size} preguntas que respondiste antes de leer están marcadas y <b>no cuentan</b> en la nota (ya viste su respuesta).` : `Ya viste casi todas estas preguntas en el diagnóstico: la nota sale inflada. Para medirte de verdad crea una <b>tarea de quiz</b> con preguntas nuevas (🔁 Repasar).`}</p>` : "") +
     quiz.map((p, i) => `<div class="pregunta" data-i="${i}">${vistas.has(i) && nuevas >= 3 ? `<span class="etq">vista antes de leer · no cuenta</span>` : ""}<div class="pq"></div>
     ${p.tipo === "opcion" && p.opciones.length ? `<div class="conf peq" role="group" aria-label="Qué tan seguro estás"><span class="suave">Primero: ¿qué tan seguro estás?</span>
         ${[["seguro", "💪 Seguro"], ["dudo", "🤔 Dudo"], ["adivino", "🎲 Adivino"]].map(([k, t]) => `<button class="chip" data-conf="${k}" aria-pressed="false">${t}</button>`).join("")}</div>` + ordenes[i].map((j) => `<button class="opcion" data-j="${j}"></button>`).join("")
@@ -1766,22 +1722,22 @@ VISTAS.repasar = async () => {
   const d = await api("repaso?n=200");
   let i = 0, t0 = Date.now(), hechas = 0;
   if (!d.tarjetas.length) {
-    vista.innerHTML = `<h1>🔁 Repasar</h1>${barraPractica()}<div class="tarjeta vacio">🎉 Nada pendiente por ahora.<br>Las tarjetas vuelven justo antes de que las olvides.
-      <div style="margin-top:1rem"><button class="btn" id="nuevaT">➕ Crear tarjeta</button></div></div>`;
+    vista.innerHTML = `<h1>Repasar</h1>${barraPractica()}<div class="tarjeta vacio">🎉 Nada pendiente por ahora.<br>Las tarjetas vuelven justo antes de que las olvides.
+      <div style="margin-top:1rem"><button class="btn" id="nuevaT">Crear tarjeta</button></div></div>`;
     $("#nuevaT").onclick = crearTarjeta; activarBarraPractica(); return;
   }
   const pintar = () => {
     const t = d.tarjetas[i];
-    if (!t) { vista.innerHTML = `<h1>🔁 Repasar</h1><div class="tarjeta vacio">✅ ¡Sesión terminada! ${hechas} tarjetas.<br><button class="btn pri" style="margin-top:1rem" onclick="enrutar()">Ver si quedan más</button></div>`; refrescarIA(); return; }
+    if (!t) { vista.innerHTML = `<h1>Repasar</h1><div class="tarjeta vacio">✅ ¡Sesión terminada! ${hechas} tarjetas.<br><button class="btn pri" style="margin-top:1rem" onclick="enrutar()">Ver si quedan más</button></div>`; refrescarIA(); return; }
     E.areaActual = t.area; E.idiomaActual = t.idioma;
     const a = AREA_ES[t.area];
-    vista.innerHTML = `<div class="fila entre"><h1 style="margin:0">🔁 Repasar</h1><span class="suave">${i + 1} / ${d.tarjetas.length}</span></div>${barraPractica()}
+    vista.innerHTML = `<div class="fila entre"><h1 style="margin:0">Repasar</h1><span class="suave">${i + 1} / ${d.tarjetas.length}</span></div>${barraPractica()}
       <div class="barra-prog" style="margin:.5rem 0 1rem"><i style="width:${(i / d.tarjetas.length) * 100}%"></i></div>
       <div class="tarjeta flash"><div class="suave peq" style="margin-bottom:.6rem">${t.nueva ? "🆕 nueva · " : ""}${esc(a ? a.nombre : t.area || "")}</div>
         <div class="frente" id="frente"></div><div class="reverso" id="reverso" hidden></div></div>
       <div id="acciones"><button class="btn pri" style="width:100%;min-height:56px" id="mostrar">Mostrar respuesta <span class="suave peq">(espacio)</span></button></div>
-      <div class="fila" style="margin-top:.8rem"><button class="btn fantasma peq" id="editar">✏️ Editar</button><button class="btn fantasma peq" id="suspender">🚫 Suspender</button>
-        ${t.tema ? `<button class="btn fantasma peq" onclick="ir('tema/${t.tema}')">📖 Ver lección</button>` : ""}<button class="btn fantasma peq" id="nuevaT">➕ Nueva</button></div>`;
+      <div class="fila" style="margin-top:.8rem"><button class="btn fantasma peq" id="editar">Editar</button><button class="btn fantasma peq" id="suspender">Suspender</button>
+        ${t.tema ? `<button class="btn fantasma peq" onclick="ir('tema/${t.tema}')">Ver lección</button>` : ""}<button class="btn fantasma peq" id="nuevaT">Nueva</button></div>`;
     pintarMd($("#frente"), t.frente);
     if (t.idioma) { const b = document.createElement("button"); b.className = "hablar"; b.textContent = "🔊"; b.onclick = () => hablar(soloIdioma(t.frente, NO_LATINO.test(t.frente) ? NO_LATINO : null), t.idioma); $("#frente").appendChild(b); }
     t0 = Date.now();
@@ -1815,19 +1771,19 @@ VISTAS.repasar = async () => {
 };
 /* ---------- tareas de práctica (desde Repasar) ---------- */
 function barraPractica() {
-  return `<div class="fila" style="margin:.5rem 0"><button class="btn pri peq" id="nuevaTarea">🏋️ Crear tarea de práctica</button><button class="btn peq" onclick="ir('tareas')">📋 Mis tareas</button></div>`;
+  return `<div class="fila" style="margin:.5rem 0"><button class="btn pri peq" id="nuevaTarea">Crear tarea de práctica</button><button class="btn peq" onclick="ir('tareas')">Mis tareas</button></div>`;
 }
 function activarBarraPractica() { const b = $("#nuevaTarea"); if (b) b.onclick = () => crearTarea(E.temaActual); }
 async function crearTarea(temaInicial) {
   const s = await api("tarea/sugerencias");
-  if (!s.grupos.length) return modal(`<h2>🏋️ Nueva tarea de práctica</h2><p>Aún no has estudiado ningún tema. Abre una lección en «Hoy» o en la Ruta y vuelve aquí.</p><button class="btn" onclick="cerrarModal()">Cerrar</button>`);
+  if (!s.grupos.length) return modal(`<h2>Nueva tarea de práctica</h2><p>Aún no has estudiado ningún tema. Abre una lección en «Hoy» o en la Ruta y vuelve aquí.</p><button class="btn" onclick="cerrarModal()">Cerrar</button>`);
   const elegidos = new Set(temaInicial && s.temas[temaInicial] ? [temaInicial] : []);
   let tipo = "desarrollo", dif = "intermedia";
   let grupo = (temaInicial && s.temas[temaInicial] ? "area:" + s.temas[temaInicial].area : null) || (s.sugeridos.length ? "sugeridos" : s.grupos[0].id);
   const grupos = [...(s.sugeridos.length ? [{ id: "sugeridos", nombre: "⚠️ Se te están olvidando", temas: s.sugeridos }] : []), ...s.grupos,
     { id: "todos", nombre: "📚 Todos los temas vistos", temas: Object.keys(s.temas) }];
-  modal(`<h2>🏋️ Nueva tarea de práctica</h2>
-    <label>Tipo</label><div class="chips"><button class="chip activo" data-tipo="desarrollo">📝 Desarrollo</button><button class="chip" data-tipo="quiz">✅ Quiz</button></div>
+  modal(`<h2>Nueva tarea de práctica</h2>
+    <label>Tipo</label><div class="chips"><button class="chip activo" data-tipo="desarrollo">Desarrollo</button><button class="chip" data-tipo="quiz">Quiz</button></div>
     <p class="suave peq" id="tipoAyuda"></p>
     <label>Área o meta</label><select id="tGrupo">${grupos.map((g) => `<option value="${g.id}" ${g.id === grupo ? "selected" : ""}>${esc(g.nombre)} (${g.temas.length})</option>`).join("")}</select>
     <div class="fila entre" style="margin-top:.5rem"><span class="peq"><b id="tCuenta">0</b> tema(s) elegidos → una tarea por tema</span>
@@ -1877,7 +1833,7 @@ async function crearTarea(temaInicial) {
 const DIF_TXT = { basica: "🟢 Básica", intermedia: "🟡 Intermedia", reto: "🔴 Reto" };
 VISTAS.tareas = async (_, q) => {
   const d = await api("tareas");
-  vista.innerHTML = `<div class="fila entre"><h1 style="margin:0">📋 Mis tareas de práctica</h1><button class="btn pri" id="nuevaTarea">🏋️ Nueva tarea</button></div>
+  vista.innerHTML = `<div class="fila entre"><h1 style="margin:0">Mis tareas de práctica</h1><button class="btn pri" id="nuevaTarea">Nueva tarea</button></div>
     <p class="suave">📝 Desarrollo: un ejercicio cuenta como aprobado con 80/100 o más. ✅ Quiz: se califica al instante; tu mejor intento cuenta.</p>
     ${d.pendientes.map((p) => `<div class="tarjeta"><span class="cargando"></span> Creando tarea… ${esc(textoEstado(p))}</div>`).join("")}
     ${d.tareas.map((t) => {
@@ -1897,12 +1853,12 @@ VISTAS.tarea = async ([id]) => {
   E.temaActual = t.tema; E.areaActual = t.area; E.idiomaActual = t.idioma;
   if (t.tipo === "quiz") return quizTarea(t, id);
   vista.innerHTML = `<div class="fila entre"><button class="btn fantasma peq" onclick="ir('tareas')">← Mis tareas</button><button class="btn fantasma peq" id="borrarTarea">🗑</button></div>
-    <h1>🏋️ ${esc(t.titulo)}</h1>
+    <h1>${esc(t.titulo)}</h1>
     <p class="suave">${esc(t.area_nombre)} › <a href="#/tema/${t.tema}">${esc(t.tema_t)}</a> · ${DIF_TXT[t.dificultad] || esc(t.dificultad)}${t.enfoque ? " · enfoque: " + esc(t.enfoque) : ""}</p>
     <p class="peq">Resuélvelos en papel, en el cuaderno o aquí. Usa la pista si te trabas; mira la solución <b>solo después</b> de entregar.</p>
     <div id="ejsTarea">${t.ejercicios.map((e, i) => `<div class="tarjeta leccion"><h3 style="margin-top:0">Ejercicio ${i + 1}: ${esc(e.titulo)}</h3><div class="enun"></div>
-      <details><summary>💡 Pista</summary><div class="pis"></div></details><details><summary>✅ Solución</summary><div class="sol"></div></details></div>`).join("")}</div>
-    <div class="tarjeta" id="practica"><h2 style="margin-top:0">📤 Entrega tus soluciones</h2><div id="practicaCuerpo"><span class="cargando"></span></div></div>`;
+      <details><summary>Pista</summary><div class="pis"></div></details><details><summary>Solución</summary><div class="sol"></div></details></div>`).join("")}</div>
+    <div class="tarjeta" id="practica"><h2 style="margin-top:0">Entrega tus soluciones</h2><div id="practicaCuerpo"><span class="cargando"></span></div></div>`;
   $$("#ejsTarea .tarjeta").forEach((c, i) => {
     const e = t.ejercicios[i];
     pintarMd($(".enun", c), e.enunciado, t.idioma); pintarMd($(".pis", c), e.pista); pintarMd($(".sol", c), e.solucion, t.idioma);
@@ -1916,7 +1872,7 @@ function quizTarea(t, id) {
   const resp = [];
   const mejor = t.intentos.length ? Math.max(...t.intentos.map((i) => i.bien / i.total)) : null;
   vista.innerHTML = `<div class="fila entre"><button class="btn fantasma peq" onclick="ir('tareas')">← Mis tareas</button><button class="btn fantasma peq" id="borrarTarea">🗑</button></div>
-    <h1>✅ ${esc(t.titulo)}</h1>
+    <h1>${esc(t.titulo)}</h1>
     <p class="suave">${esc(t.area_nombre)} › <a href="#/tema/${t.tema}">${esc(t.tema_t)}</a> · ${DIF_TXT[t.dificultad] || esc(t.dificultad)} · ${t.ejercicios.length} preguntas
       ${t.intentos.length ? ` · <span class="etq ${mejor >= 0.8 ? "bien" : "medio"}">mejor: ${Math.round(mejor * 100)} % (${t.intentos.length} intento${t.intentos.length > 1 ? "s" : ""})</span>` : ""}</p>
     <div class="tarjeta" id="quizTarea"></div>
@@ -1937,7 +1893,7 @@ function quizTarea(t, id) {
         const pc = r.bien / r.total;
         f.innerHTML = `<b style="font-size:1.4rem;color:var(--${pc >= 0.8 ? "bien" : pc >= 0.55 ? "medio" : "mal"})">${r.bien}/${r.total} (${Math.round(pc * 100)} %)</b>
           <p>${pc >= 0.8 ? "🎉 ¡Muy bien!" : "Repasa las explicaciones de las que fallaste y vuelve a intentarlo."}</p>
-          <div class="fila"><button class="btn" onclick="enrutar()">🔄 Repetir este quiz</button><button class="btn pri" id="otroQuiz">✨ Quiz nuevo de este tema</button></div>`;
+          <div class="fila"><button class="btn" onclick="enrutar()">Repetir este quiz</button><button class="btn pri" id="otroQuiz">Quiz nuevo de este tema</button></div>`;
         $("#otroQuiz").onclick = () => crearTarea(t.tema);
         f.scrollIntoView({ behavior: "smooth" });
       }
@@ -1953,7 +1909,7 @@ function editarTarjeta(t, luego) {
   });
 }
 function crearTarjeta() {
-  modal(`<h2>➕ Nueva tarjeta</h2><label>Frente (pregunta)</label><textarea id="nf"></textarea><label>Reverso (respuesta)</label><textarea id="nr"></textarea>
+  modal(`<h2>Nueva tarjeta</h2><label>Frente (pregunta)</label><textarea id="nf"></textarea><label>Reverso (respuesta)</label><textarea id="nr"></textarea>
     <label>Idioma para leer en voz alta (opcional)</label><select id="ni"><option value="">—</option><option value="en-US">Inglés</option><option value="fr-FR">Francés</option><option value="pt-BR">Portugués</option><option value="zh-CN">Chino</option><option value="ko-KR">Coreano</option><option value="ja-JP">Japonés</option><option value="ru-RU">Ruso</option><option value="de-DE">Alemán</option></select>
     <div class="fila" style="margin-top:.8rem"><button class="btn pri" id="ng">Agregar</button><button class="btn" onclick="cerrarModal()">Cancelar</button></div>`, (c) => {
     $("#ng", c).onclick = async () => {
@@ -1970,14 +1926,14 @@ VISTAS.tutor = async (_, q) => {
   const [chat, hilos] = await Promise.all([api("chat?hilo=" + encodeURIComponent(hilo)), api("hilos")]);
   let titulo = "General";
   if (tema) { try { const t = await api("tema?id=" + tema); titulo = t.tema.t; E.areaActual = t.area.id; E.idiomaActual = t.area.idioma; } catch (e) {} }
-  vista.innerHTML = `<div class="fila entre"><h1 style="margin:0">💬 Tutor</h1>
+  vista.innerHTML = `<div class="fila entre"><h1 style="margin:0">Tutor</h1>
       <select id="hilos" style="width:auto;max-width:55%"><option value="general">Conversación general</option>
       ${hilos.hilos.filter((h) => h.hilo !== "general").map((h) => `<option value="${esc(h.hilo)}" ${h.hilo === hilo ? "selected" : ""}>${esc(h.hilo)}</option>`).join("")}</select></div>
     <p class="suave peq">${tema ? `Sobre: <b>${esc(titulo)}</b> (el tutor ve tu lección). ` : ""}Pídele que te explique distinto, que te haga preguntas, que te ponga un ejercicio o que te examine. Modo socrático: primero te guía.</p>
     <div class="chat" id="chat">${chat.mensajes.length ? "" : `<div class="suave peq">Ideas: «hazme 5 preguntas difíciles», «explícamelo con una analogía de motores», «¿cómo se usa esto en un brazo robótico?», «corrígeme esta frase en coreano: …»</div>`}</div>
     <div class="entrada-chat"><textarea id="msg" placeholder="Escribe tu pregunta…"></textarea>
       <div style="display:flex;flex-direction:column;gap:.3rem"><button class="btn pri" id="enviar">➤</button><button class="btn peq" id="web" title="Buscar en la web antes de responder">🌐</button></div></div>
-    <div class="fila"><button class="btn fantasma peq" id="borrar">🗑 Borrar conversación</button></div>`;
+    <div class="fila"><button class="btn fantasma peq" id="borrar">Borrar conversación</button></div>`;
   const cc = $("#chat");
   const agregar = (rol, texto) => { const m = document.createElement("div"); m.className = "msg " + rol; if (rol === "tutor") pintarMd(m, texto, E.idiomaActual); else m.textContent = texto; cc.appendChild(m); return m; };
   chat.mensajes.forEach((m) => agregar(m.rol, m.texto));
@@ -2023,16 +1979,16 @@ function tarjetaNoticia(n) {
     ${a ? `<div class="impactos">${a.impactos.map((i) => `<span class="chip" title="${esc(i.como)}">${esc(AREA_ES[i.area]?.icono || "")} ${esc(AREA_ES[i.area]?.nombre || i.area)} ${"●".repeat(i.nivel)}</span>`).join("")}</div>
       ${a.impactos.length ? `<details><summary class="suave peq">¿Cómo afecta a cada área?</summary><ul class="peq">${a.impactos.map((i) => `<li><b>${esc(AREA_ES[i.area]?.nombre || i.area)} (${i.nivel}/5):</b> ${esc(i.como)}</li>`).join("")}</ul>
       ${a.organizaciones.length ? `<p class="peq"><b>Actores:</b> ${a.organizaciones.map(esc).join(", ")}</p>` : ""}</details>` : ""}
-      ${a.contexto ? `<details><summary class="suave peq">🕰️ Contexto, conceptos y consecuencias</summary><div class="peq">
+      ${a.contexto ? `<details><summary class="suave peq">Contexto, conceptos y consecuencias</summary><div class="peq">
         <p><b>Contexto:</b> ${esc(a.contexto)}</p>${a.por_que_importa ? `<p><b>Por qué importa:</b> ${esc(a.por_que_importa)}</p>` : ""}
         ${(a.conceptos || []).length ? `<b>Conceptos para entenderla:</b><ul>${a.conceptos.map((c) => `<li><b>${esc(c.concepto)}:</b> ${esc(c.explicacion)}</li>`).join("")}</ul>` : ""}
         ${(a.consecuencias || []).length ? `<p><b>Cadena de consecuencias:</b> ${a.consecuencias.map(esc).join(" → ")}</p>` : ""}
         ${(a.preguntas || []).length ? `<b>Para pensar:</b><ul>${a.preguntas.map((q) => `<li>${esc(q)}</li>`).join("")}</ul>` : ""}</div></details>` : ""}
-      <div class="fila" style="margin-top:.3rem"><button class="btn peq pri" onclick="ir('noticia/${n.id}')">🔎 A fondo${n.cobertura > 1 ? ` · comparar ${n.cobertura} fuentes` : ""}${n.tiene && (n.tiene.explicacion || n.tiene.comparacion) ? " ✓" : ""}</button>
-      ${n.estudiar && miaN(n.estudiar.ref.split(".")[0]) ? `<button class="btn peq fantasma" onclick="ir('ruta/${n.estudiar.ref.split(".")[0]}')">📚 Para entenderla: ${esc(n.estudiar.t)}</button>` : ""}
-      ${(n.extra || []).filter((x) => miaN(x.ref.split(".")[0])).map((x) => `<button class="btn peq fantasma" onclick="ir('ruta/${x.ref.split(".")[0]}')">📚 ${esc(x.t)}</button>`).join("")}</div>`
+      <div class="fila" style="margin-top:.3rem"><button class="btn peq pri" onclick="ir('noticia/${n.id}')">A fondo${n.cobertura > 1 ? ` · comparar ${n.cobertura} fuentes` : ""}${n.tiene && (n.tiene.explicacion || n.tiene.comparacion) ? " ✓" : ""}</button>
+      ${n.estudiar && miaN(n.estudiar.ref.split(".")[0]) ? `<button class="btn peq fantasma" onclick="ir('ruta/${n.estudiar.ref.split(".")[0]}')">Para entenderla: ${esc(n.estudiar.t)}</button>` : ""}
+      ${(n.extra || []).filter((x) => miaN(x.ref.split(".")[0])).map((x) => `<button class="btn peq fantasma" onclick="ir('ruta/${x.ref.split(".")[0]}')">${esc(x.t)}</button>`).join("")}</div>`
       : `<div class="impactos">${n.areas.filter(miaN).map((x) => `<span class="chip">${esc(AREA_ES[x]?.icono || "")} ${esc(AREA_ES[x]?.nombre || x)}</span>`).join("")}</div>
-      <button class="btn peq" style="margin-top:.3rem" onclick="ir('noticia/${n.id}')">🔎 A fondo${n.cobertura > 1 ? ` · comparar ${n.cobertura} fuentes` : ""}</button>`}
+      <button class="btn peq" style="margin-top:.3rem" onclick="ir('noticia/${n.id}')">A fondo${n.cobertura > 1 ? ` · comparar ${n.cobertura} fuentes` : ""}</button>`}
     </div></div></div>`;
 }
 VISTAS.noticias = async ([periodo = "dia"], q) => {
@@ -2044,7 +2000,7 @@ VISTAS.noticias = async ([periodo = "dia"], q) => {
   const areasN = d.mis_areas || [];   // solo las áreas de este perfil: sin áreas no hay noticias que mostrar
   const lect = l.lecturas || [];
   const nf = E.notFiltro || (E.notFiltro = { q: "", orden: "relevancia" });
-  vista.innerHTML = `<div class="fila entre"><h1 style="margin:0">🌍 Noticias</h1>
+  vista.innerHTML = `<div class="fila entre"><h1 style="margin:0">Noticias</h1>
       <span class="suave peq">Actualización: ${esc(d.hora_diaria || "06:00")} · última: ${ult}</span></div>
     ${!areasN.length ? `<div class="tarjeta" style="margin-top:.6rem">${SIN_AREAS.replace("Aún no tienes áreas.", "Aquí verás solo las noticias de tus áreas y metas.")}</div>` : `
     <div class="barra-filtros" style="margin-top:.6rem">
@@ -2061,19 +2017,19 @@ VISTAS.noticias = async ([periodo = "dia"], q) => {
       </select>
     </div>
     <div class="fila no-imprimir" style="margin-bottom:.5rem">
-      ${d.admin ? `<button class="btn peq" id="btnNotDescargar" title="Descarga ahora los titulares de todos los medios">⬇️ Descargar ahora</button>` : ""}
-      <button class="btn peq" id="btnNotAnalizar" title="La IA lee y analiza las noticias pendientes">🧠 Analizar pendientes${d.sin_analizar ? ` (${d.sin_analizar})` : ""}</button>
+      ${d.admin ? `<button class="btn peq" id="btnNotDescargar" title="Descarga ahora los titulares de todos los medios">Descargar ahora</button>` : ""}
+      <button class="btn peq" id="btnNotAnalizar" title="La IA lee y analiza las noticias pendientes">Analizar pendientes${d.sin_analizar ? ` (${d.sin_analizar})` : ""}</button>
       ${d.preparando ? `<span class="suave peq">⏳ ${d.preparando} preparándose</span>` : ""}<span id="notEstado2" class="suave peq"></span></div>
     <div class="subnav">
-      <button data-tab="top">📰 Top y síntesis (${d.ranking.length})</button>
-      <button data-tab="impacto">📊 Impacto por área</button>
-      <button data-tab="actores">🏛️ Actores (${d.organizaciones.length})</button>
-      ${lect.length ? `<button data-tab="lecturas">🈶 Lectura idiomas (${lect.length})</button>` : ""}
+      <button data-tab="top">Top y síntesis (${d.ranking.length})</button>
+      <button data-tab="impacto">Impacto por área</button>
+      <button data-tab="actores">Actores (${d.organizaciones.length})</button>
+      ${lect.length ? `<button data-tab="lecturas">Lectura idiomas (${lect.length})</button>` : ""}
     </div>
     <section data-tab-panel="top">
-      <details class="tarjeta" open><summary style="cursor:pointer"><b>🧭 Síntesis ${{ dia: "del día", semana: "de la semana", mes: "del mes", anio: "del año" }[periodo]}</b></summary>
+      <details class="tarjeta" open><summary style="cursor:pointer"><b>Síntesis ${{ dia: "del día", semana: "de la semana", mes: "del mes", anio: "del año" }[periodo]}</b></summary>
         <div id="sintTexto" class="leccion" style="margin-top:.5rem"></div>
-        ${d.sintesis ? "" : `<div class="fila no-imprimir" style="margin-top:.5rem"><button class="btn peq" id="btnSintesis">🧭 Escribir la síntesis ahora (IA)</button><span id="notEstado" class="suave peq"></span></div>`}
+        ${d.sintesis ? "" : `<div class="fila no-imprimir" style="margin-top:.5rem"><button class="btn peq" id="btnSintesis">Escribir la síntesis ahora (IA)</button><span id="notEstado" class="suave peq"></span></div>`}
       </details>
       <div id="ranking"></div>
     </section>
@@ -2134,14 +2090,16 @@ VISTAS.noticia = async ([id]) => {
   const a = n.analisis, pr = n.profundo || {}, cmp = pr.comparacion, ex = pr.explicacion;
   vista.innerHTML = `<button class="btn fantasma peq" onclick="history.back()">← Noticias</button>
     ${tarjetaNoticia(n)}
-    <div class="tarjeta"><div class="fila entre"><h2 style="margin:0">🔍 Cómo la cuenta cada fuente</h2>
+    <div class="tarjeta"><div class="fila entre"><h2 style="margin:0">Cómo la cuenta cada fuente</h2>
       <button class="btn peq" id="btnComparar">${cmp ? "Rehacer" : "Comparar fuentes"}</button></div>
       <p class="suave peq">La IA lee el artículo de cada medio que cuenta esta historia (si hay menos de 3, busca la misma historia en otros medios) y separa lo que todos dicen de lo que solo dice uno. Lo que repiten todas es lo mejor establecido; lo que cuenta una sola hay que tomarlo con más cuidado.</p>
       <div id="cmpCuerpo"></div></div>
-    <div class="tarjeta"><div class="fila entre"><h2 style="margin:0">📖 Entenderla a fondo</h2>
+    <div class="tarjeta" id="vocesCaja"></div>
+    <div class="tarjeta"><div class="fila entre"><h2 style="margin:0">Entenderla a fondo</h2>
       <button class="btn peq" id="btnExplicar">${ex ? "Rehacer" : "Explicármela a fondo"}</button></div>
       <p class="suave peq">Antecedentes, conceptos, mecanismo causa-efecto, perspectivas, qué significa para tus áreas y qué vigilar, con fuentes web y documentos científicos.</p>
       <div id="expCuerpo"></div></div>`;
+  pintarVoces(pr.voces);
   pintarComparacion(cmp);
   pintarExplicacion(ex);
   const lanzar = async (que, zona) => {
@@ -2155,7 +2113,8 @@ VISTAS.noticia = async ([id]) => {
   };
   $("#btnComparar").onclick = () => lanzar("comparacion", "#cmpCuerpo");
   $("#btnExplicar").onclick = () => lanzar("explicacion", "#expCuerpo");
-  if (n.trabajo) lanzar(n.trabajo.tipo === "comparar" ? "comparacion" : "explicacion", n.trabajo.tipo === "comparar" ? "#cmpCuerpo" : "#expCuerpo");
+  $("#btnVoces").onclick = () => lanzar("voces", "#vozCuerpo");
+  if (n.trabajo) lanzar(...({ comparar: ["comparacion", "#cmpCuerpo"], voces: ["voces", "#vozCuerpo"] }[n.trabajo.tipo] || ["explicacion", "#expCuerpo"]));
 };
 function pintarComparacion(c) {
   const z = $("#cmpCuerpo");
@@ -2169,9 +2128,9 @@ function pintarComparacion(c) {
     <h3>De lo más común a lo menos común</h3>
     ${Object.entries(grupos).filter(([, xs]) => xs.length).map(([k, xs]) => `<div class="nivel-tit">${NIVEL_AF[k][0]} (${xs.length})</div>
       <ul class="afirmaciones">${xs.map((x) => `<li><span class="etq ${NIVEL_AF[k][1]}">${x.fuentes.length}/${F.length}</span> <span class="etq">${esc(x.tipo)}</span>${x.respaldo ? ` <span class="etq ${x.respaldo === "alto" ? "bien" : x.respaldo === "medio" ? "medio" : "mal"}" title="Según cuántas fuentes y de qué fiabilidad">respaldo ${esc(x.respaldo)}</span>` : ""} ${esc(x.texto)}<div style="margin-top:.2rem">${x.fuentes.map(chipF).join(" ")}</div></li>`).join("")}</ul>`).join("")}
-    ${c.diferencias.length ? `<h3>⚖️ Dónde no coinciden</h3><ul>${c.diferencias.map((x) => `<li><b>${esc(x.aspecto)}:</b> ${esc(x.detalle)}</li>`).join("")}</ul>` : ""}
-    ${c.contradicciones.length ? `<h3>⚠️ Contradicciones</h3><ul>${c.contradicciones.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
-    <h3>🎥 El enfoque de cada medio</h3><div class="matriz">${c.enfoques.map((e) => `<div class="tarjeta peq"><b>${esc(F[e.fuente]?.fuente || "?")}</b> <span class="etq">${esc(e.tono)}</span><p style="margin:.3rem 0">${esc(e.angulo)}</p>${e.omite ? `<span class="suave">Omite: ${esc(e.omite)}</span>` : ""}</div>`).join("")}</div>
+    ${c.diferencias.length ? `<h3>Dónde no coinciden</h3><ul>${c.diferencias.map((x) => `<li><b>${esc(x.aspecto)}:</b> ${esc(x.detalle)}</li>`).join("")}</ul>` : ""}
+    ${c.contradicciones.length ? `<h3>Contradicciones</h3><ul>${c.contradicciones.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
+    <h3>El enfoque de cada medio</h3><div class="matriz">${c.enfoques.map((e) => `<div class="tarjeta peq"><b>${esc(F[e.fuente]?.fuente || "?")}</b> <span class="etq">${esc(e.tono)}</span><p style="margin:.3rem 0">${esc(e.angulo)}</p>${e.omite ? `<span class="suave">Omite: ${esc(e.omite)}</span>` : ""}</div>`).join("")}</div>
     <p><b>Conclusión:</b> ${esc(c.conclusion)}</p>
     <p class="suave peq">Comparado el ${new Date(c.creado * 1000).toLocaleString(LOC)}. La IA puede equivocarse al atribuir: abre los artículos si algo importa.</p>`;
 }
@@ -2179,8 +2138,8 @@ function pintarExplicacion(x) {
   const z = $("#expCuerpo");
   if (!x) { z.innerHTML = `<p class="suave">Aún no hay explicación a fondo.</p>`; return; }
   z.innerHTML = `<div class="leccion" id="expTexto"></div>
-    ${x.papers.length ? `<details><summary><b>🔬 Documentos científicos relacionados</b></summary><ol class="peq">${x.papers.map((p) => `<li>${esc(p.autores)} (${esc(p.anio)}). <a href="${escUrl(p.url)}" target="_blank" rel="noopener">${esc(p.titulo)}</a>. <i>${esc(p.revista || "")}</i> · ${p.citas} citas</li>`).join("")}</ol></details>` : ""}
-    ${x.tarjetas.length ? `<button class="btn" id="expTarjetas">🃏 Agregar ${x.tarjetas.length} tarjetas a mi repaso</button>` : ""}`;
+    ${x.papers.length ? `<details><summary><b>Documentos científicos relacionados</b></summary><ol class="peq">${x.papers.map((p) => `<li>${esc(p.autores)} (${esc(p.anio)}). <a href="${escUrl(p.url)}" target="_blank" rel="noopener">${esc(p.titulo)}</a>. <i>${esc(p.revista || "")}</i> · ${p.citas} citas</li>`).join("")}</ol></details>` : ""}
+    ${x.tarjetas.length ? `<button class="btn" id="expTarjetas">Agregar ${x.tarjetas.length} tarjetas a mi repaso</button>` : ""}`;
   pintarMd($("#expTexto"), x.texto);
   LECT.iniciar($("#expTexto"), { tema: null, area: null, metodo: "noticias", idioma: "es" });
   if ($("#expTarjetas")) $("#expTarjetas").onclick = async (e) => {
@@ -2188,17 +2147,17 @@ function pintarExplicacion(x) {
   };
 }
 async function verCiencia(ref, titulo) {
-  modal(`<h2>🔬 Investigación: ${esc(titulo)}</h2><p class="suave peq">Artículos y revisiones reales de OpenAlex (más de 250 millones de trabajos, arXiv incluido): primero los más citados del tema y luego lo más reciente. Casi todos están en inglés.</p><div id="papCuerpo"><span class="cargando"></span></div>`);
+  modal(`<h2>Investigación: ${esc(titulo)}</h2><p class="suave peq">Artículos y revisiones reales de OpenAlex (más de 250 millones de trabajos, arXiv incluido): primero los más citados del tema y luego lo más reciente. Casi todos están en inglés.</p><div id="papCuerpo"><span class="cargando"></span></div>`);
   try {
     let r = await api("ciencia?ref=" + encodeURIComponent(ref));
     if (r.trabajo) { $("#papCuerpo").innerHTML = `<span class="cargando"></span> Preparando las búsquedas científicas del área (solo la primera vez, ~1 min)…`; await esperarTrabajo(r.trabajo); r = await api("ciencia?ref=" + encodeURIComponent(ref)); }
     $("#papCuerpo").innerHTML = r.papers.length ? `<p class="suave peq">Búsqueda: «${esc(r.consulta)}»</p><ol>${r.papers.map((p) => `<li style="margin-bottom:.7rem"><a href="${escUrl(p.url)}" target="_blank" rel="noopener"><b>${esc(p.titulo)}</b></a><br>
-      <span class="peq">${esc(p.autores)} · ${esc(p.anio)} · <i>${esc(p.revista || p.tipo)}</i> · ${p.citas} citas ${p.tipo === "review" ? `<span class="etq bien">revisión</span>` : ""}${p.abierto ? ` · <a href="${escUrl(p.abierto)}" target="_blank" rel="noopener">📄 texto libre</a>` : ""}</span>
+      <span class="peq">${esc(p.autores)} · ${esc(p.anio)} · <i>${esc(p.revista || p.tipo)}</i> · ${p.citas} citas ${p.tipo === "review" ? `<span class="etq bien">revisión</span>` : ""}${p.abierto ? ` · <a href="${escUrl(p.abierto)}" target="_blank" rel="noopener">texto libre</a>` : ""}</span>
       ${p.resumen ? `<details><summary class="suave peq">Resumen</summary><p class="peq">${esc(p.resumen)}…</p></details>` : ""}</li>`).join("")}</ol>` : `<p class="suave">No se encontraron documentos (¿sin internet?).</p>`;
   } catch (e) { $("#papCuerpo").textContent = "Error: " + e.message; }
 }
 async function estudiarLectura(id) {
-  modal(`<h2>📖 Lectura guiada</h2><p id="leEstado"><span class="cargando"></span> Preparando…</p><div id="leCuerpo"></div>`);
+  modal(`<h2>Lectura guiada</h2><p id="leEstado"><span class="cargando"></span> Preparando…</p><div id="leCuerpo"></div>`);
   try {
     const j = await api("lectura", { id: +id });
     const r = await esperarTrabajo(j.trabajo, (t) => { const e = $("#leEstado"); if (e) e.innerHTML = `<span class="cargando"></span> ${esc(textoEstado(t))}`; });
@@ -2207,7 +2166,7 @@ async function estudiarLectura(id) {
       <details><summary>Traducción</summary><div id="leTrad"></div></details>
       <h3>Vocabulario</h3><table><tr><th>Palabra</th><th>Pronunciación</th><th>Significado</th></tr>${r.vocabulario.map((v) => `<tr><td>${esc(v.palabra)}</td><td>${esc(v.pronunciacion)}</td><td>${esc(v.significado)}</td></tr>`).join("")}</table>
       <h3>Gramática</h3><div id="leGram"></div></div>
-      <div class="fila" style="margin-top:1rem"><button class="btn pri" id="leTarj">➕ Vocabulario a mis tarjetas</button><button class="btn" onclick="cerrarModal()">Cerrar</button></div>`;
+      <div class="fila" style="margin-top:1rem"><button class="btn pri" id="leTarj">Vocabulario a mis tarjetas</button><button class="btn" onclick="cerrarModal()">Cerrar</button></div>`;
     LECT.iniciar($("#leCuerpo"), { tema: null, area: r.area, metodo: "lectura", idioma: r.idioma });
     pintarMd($("#leTexto"), r.texto.replace(/\n/g, "  \n")); pintarMd($("#leTrad"), r.traduccion.replace(/\n/g, "  \n")); pintarMd($("#leGram"), r.gramatica);
     ponerVoz($("#leCuerpo table"), r.idioma);
@@ -2230,7 +2189,7 @@ VISTAS.objetivos = async ([id]) => {
     const sig = faltantes.find((p) => p.abierto && p.faltan.length);
     const of = E.objDetFiltro || (E.objDetFiltro = { nivel: "", estado: "" });
     vista.innerHTML = `<button class="btn fantasma peq" onclick="ir('objetivos')">← Objetivos</button>
-      <h1>🎯 ${esc(o.titulo)}</h1>${o.descripcion ? `<p class="suave">${esc(o.descripcion)}</p>` : ""}
+      <h1>${esc(o.titulo)}</h1>${o.descripcion ? `<p class="suave">${esc(o.descripcion)}</p>` : ""}
       <div class="tarjeta"><p style="margin-top:0">${esc(o.resumen)}</p><div class="fila entre"><b>${o.temas_hechos} / ${o.temas_total} temas</b><b>${Math.round(o.progreso * 100)}%</b></div>
         <div class="barra-prog" style="margin-top:.4rem"><i style="width:${o.progreso * 100}%"></i></div>
         <div class="stats" style="margin-bottom:0"><div class="stat"><b>${o.pasos.filter((p) => p.estado === "completo").length}</b><span>módulos completos</span></div>
@@ -2238,9 +2197,9 @@ VISTAS.objetivos = async ([id]) => {
         <div class="stat"><b>${o.pasos.filter((p) => p.estado === "faltante").length}</b><span>faltantes</span></div></div>
         ${sig ? `<button class="btn pri" style="margin-top:.8rem" onclick="ir('tema/${sig.faltan[0].id}')">▶ Siguiente paso: ${esc(sig.faltan[0].t)}</button>` : ""}</div>
       <div class="subnav">
-        <button data-tab="ruta">🗺️ Ruta (${o.pasos.length} módulos)</button>
-        <button data-tab="frontera">🔭 Frontera viva</button>
-        <button data-tab="dominio">🎓 Programa de dominio</button>
+        <button data-tab="ruta">Ruta (${o.pasos.length} módulos)</button>
+        <button data-tab="frontera">Frontera viva</button>
+        <button data-tab="dominio">Programa de dominio</button>
       </div>
       <section data-tab-panel="ruta">
         <div class="barra-filtros">
@@ -2251,7 +2210,7 @@ VISTAS.objetivos = async ([id]) => {
       </section>
       <section data-tab-panel="frontera" hidden><div id="rutaVivaMeta"></div></section>
       <section data-tab-panel="dominio" hidden><div id="dominioCaja"><p class="vacio"><span class="cargando"></span></p></div></section>
-      <div class="fila" style="margin-top:1rem"><button class="btn" id="pausar">${o.estado === "activo" ? "⏸ Pausar" : "▶ Reactivar"}</button><button class="btn fantasma" id="borrarO">🗑 Borrar</button></div>`;
+      <div class="fila" style="margin-top:1rem"><button class="btn" id="pausar">${o.estado === "activo" ? "⏸ Pausar" : "▶ Reactivar"}</button><button class="btn fantasma" id="borrarO">Borrar</button></div>`;
     const pintarPasos = () => {
       const xs = o.pasos.filter((p) => (!of.nivel || String(p.nivel) === of.nivel) && (!of.estado || p.estado === of.estado));
       const porNivel = {}; xs.forEach((p) => (porNivel[p.nivel] = porNivel[p.nivel] || []).push(p));
@@ -2262,7 +2221,7 @@ VISTAS.objetivos = async ([id]) => {
           <div class="barra-prog" style="margin-top:.4rem"><i style="width:${p.dominio * 100}%"></i></div></summary>
           ${p.hechos.length ? `<div class="peq" style="margin-top:.5rem">✅ <b>Completado:</b> ${p.hechos.map(esc).join(" · ")}</div>` : ""}
           ${p.faltan.length ? `<div class="peq" style="margin-top:.4rem">⬜ <b>Falta:</b></div><ul class="temas">${p.faltan.map((t) => `<li data-tema="${t.id}"><span class="punto"></span>${esc(t.t)}</li>`).join("")}</ul>` : ""}
-          ${!p.abierto ? `<button class="btn peq" style="margin-top:.5rem" data-prueba="${p.ref}">⚡ Ya lo sé: prueba de nivel</button>` : ""}
+          ${!p.abierto ? `<button class="btn peq" style="margin-top:.5rem" data-prueba="${p.ref}">Ya lo sé: prueba de nivel</button>` : ""}
         </details>`).join("")}`).join("") : `<p class="vacio">Ningún módulo coincide con el filtro.</p>`;
       $$("[data-tema]", $("#odLista")).forEach((li) => (li.onclick = () => ir("tema/" + li.dataset.tema)));
       $$("[data-prueba]", $("#odLista")).forEach((b) => (b.onclick = (e) => { e.preventDefault(); pruebaNivel(b.dataset.prueba); }));
@@ -2277,11 +2236,11 @@ VISTAS.objetivos = async ([id]) => {
     return;
   }
   const ol = E.objFiltro || (E.objFiltro = { q: "", estado: "", orden: "progreso" });
-  vista.innerHTML = `<h1>🎯 Objetivos y nuevas áreas</h1>
+  vista.innerHTML = `<h1>Objetivos y nuevas áreas</h1>
     <div class="subnav">
-      <button data-tab="lista">📋 Mis objetivos (${d.objetivos.length})</button>
-      <button data-tab="nuevo">➕ Nuevo objetivo</button>
-      <button data-tab="area">📚 Nueva área completa</button>
+      <button data-tab="lista">Mis objetivos (${d.objetivos.length})</button>
+      <button data-tab="nuevo">Nuevo objetivo</button>
+      <button data-tab="area">Nueva área completa</button>
     </div>
     <section data-tab-panel="lista">
       ${d.pendientes.map((p) => `<div class="tarjeta"><span class="cargando"></span> ${p.tipo === "area" ? "Creando el área" : "Diseñando"} «${esc(p.etiqueta)}»… ${esc(textoEstado(p))}</div>`).join("")}
@@ -2355,7 +2314,7 @@ function htmlVerificacion(r) {
     <ul class="afirmaciones">${r.resultados.map((x) => `<li><span class="etq ${VERED[x.veredicto][1]}">${VERED[x.veredicto][0]} ${esc(x.veredicto)}</span> <span class="etq" title="Según cuántas fuentes la respaldan y su fiabilidad">confianza ${esc(x.confianza)}</span> ${esc(x.afirmacion)}
       ${x.matiz ? `<div class="suave peq" style="margin-top:.2rem">${esc(x.matiz)}</div>` : ""}
       <div style="margin-top:.2rem">${x.apoyan.length ? `<span class="peq">apoyan:</span> ${x.apoyan.map(chip).join(" ")}` : ""} ${x.contradicen.length ? `<span class="peq" style="color:var(--mal)">contradicen:</span> ${x.contradicen.map(chip).join(" ")}` : ""}</div></li>`).join("")}</ul>
-    ${r.diferencias.length ? `<h3>⚖️ En qué difieren las fuentes</h3><ul>${r.diferencias.map((x) => `<li><b>${esc(x.aspecto)}:</b> ${esc(x.detalle)} ${x.fuentes.map(chip).join(" ")}</li>`).join("")}</ul>` : ""}
+    ${r.diferencias.length ? `<h3>En qué difieren las fuentes</h3><ul>${r.diferencias.map((x) => `<li><b>${esc(x.aspecto)}:</b> ${esc(x.detalle)} ${x.fuentes.map(chip).join(" ")}</li>`).join("")}</ul>` : ""}
     <p><b>Conclusión:</b> ${esc(r.conclusion)}</p>
     <details><summary class="suave peq">Fuentes consultadas (${F.length})</summary><ol class="peq">${F.map((f) => `<li>${fiab(f)} <a href="${escUrl(f.url)}" target="_blank" rel="noopener">${esc(f.titulo)}</a>${f.leido ? "" : " <span class='suave'>(solo resumen)</span>"}</li>`).join("")}</ol></details>
     <p class="suave peq">Verificado el ${new Date(r.creado * 1000).toLocaleString(LOC)}. 🏛️ académica u oficial · 📚 referencia, medio de calidad o verificador · 🌐 general · ⚠️ baja. La fiabilidad es del tipo de fuente: abre el original si algo importa.</p>`;
@@ -2364,13 +2323,13 @@ VISTAS.verificar = async (_, q) => {
   const d = await api("verificar" + (q.clave ? "?clave=" + encodeURIComponent(q.clave) : ""));
   if (q.clave) {
     if (d.error) throw new Error(d.error);
-    vista.innerHTML = `<button class="btn fantasma peq" onclick="ir('verificar')">← Verificar</button><h1>🔎 ${esc((d.pregunta || "").slice(0, 120))}</h1><div class="tarjeta">${htmlVerificacion(d)}</div>`;
+    vista.innerHTML = `<button class="btn fantasma peq" onclick="ir('verificar')">← Verificar</button><h1>${esc((d.pregunta || "").slice(0, 120))}</h1><div class="tarjeta">${htmlVerificacion(d)}</div>`;
     return;
   }
-  vista.innerHTML = `<h1>🔎 Verificar</h1>
+  vista.innerHTML = `<h1>Verificar</h1>
     <p class="suave">Pega una afirmación, un dato o una pregunta («¿es cierto que…?»). La Academia busca a fondo en fuentes verificadas (académicas, oficiales, de referencia y verificadores de datos, en español e inglés), las lee y te muestra qué está confirmado, qué está en disputa y en qué difieren las fuentes.</p>
     <div class="tarjeta"><textarea id="vfTexto" placeholder="Ej.: «La relatividad general predice que el tiempo pasa más lento cerca de una masa grande» o «¿Es cierto que solo usamos el 10 % del cerebro?»"></textarea>
-      <div class="fila" style="margin-top:.5rem"><button class="btn pri" id="vfBtn">🔎 Verificar (3-8 min)</button><span id="vfEstado" class="suave peq"></span></div></div>
+      <div class="fila" style="margin-top:.5rem"><button class="btn pri" id="vfBtn">Verificar (3-8 min)</button><span id="vfEstado" class="suave peq"></span></div></div>
     ${d.pendientes.map((p) => `<div class="tarjeta"><span class="cargando"></span> ${esc(textoEstado(p))}</div>`).join("")}
     ${d.historial.length ? `<h2>Tus verificaciones</h2>${d.historial.map((h) => `<div class="tarjeta" style="cursor:pointer" onclick="ir('verificar?clave=${encodeURIComponent(h.clave)}')"><b>${esc(h.titulo)}</b>
       <div class="fila" style="gap:.3rem;margin-top:.3rem">${Object.entries(VERED).filter(([k]) => h.resumen && h.resumen[k]).map(([k, [ic]]) => `<span class="etq">${ic} ${h.resumen[k]}</span>`).join("")}<span class="suave peq">${new Date(h.creada * 1000).toLocaleDateString(LOC)}</span></div></div>`).join("")}` : ""}`;
@@ -2388,18 +2347,18 @@ VISTAS.verificar = async (_, q) => {
 function montarVerificacionLeccion(d) {
   const c = $("#verifLeccion"); if (!c) return;
   if (d.verificacion) {
-    c.innerHTML = `<details class="tarjeta"${(d.verificacion.resumen["contradicha"] || d.verificacion.resumen["en disputa"]) ? " open" : ""}><summary><b>🔎 Fuentes contrastadas</b> <span class="suave peq">qué dicen otras fuentes verificadas de lo que afirma esta lección</span></summary>${htmlVerificacion(d.verificacion)}
-      <button class="btn peq fantasma" id="verifOtra">🔄 Verificar de nuevo</button></details>`;
+    c.innerHTML = `<details class="tarjeta"${(d.verificacion.resumen["contradicha"] || d.verificacion.resumen["en disputa"]) ? " open" : ""}><summary><b>Fuentes contrastadas</b> <span class="suave peq">qué dicen otras fuentes verificadas de lo que afirma esta lección</span></summary>${htmlVerificacion(d.verificacion)}
+      <button class="btn peq fantasma" id="verifOtra">Verificar de nuevo</button></details>`;
   } else if (d.verificando) {
-    c.innerHTML = `<div class="tarjeta"><b>🔎 Fuentes contrastadas</b> <span class="etq medio"><span class="cargando"></span> en cola o verificando</span><p class="suave peq" style="margin:.3rem 0 0">La IA extrae las afirmaciones clave de la lección y las contrasta con fuentes académicas, oficiales y de referencia.</p></div>`;
+    c.innerHTML = `<div class="tarjeta"><b>Fuentes contrastadas</b> <span class="etq medio"><span class="cargando"></span> en cola o verificando</span><p class="suave peq" style="margin:.3rem 0 0">La IA extrae las afirmaciones clave de la lección y las contrasta con fuentes académicas, oficiales y de referencia.</p></div>`;
     return;
   } else {
-    c.innerHTML = `<div class="tarjeta"><b>🔎 ¿Es todo cierto?</b><p class="suave peq" style="margin:.3rem 0">La IA extrae las afirmaciones clave de la lección (hechos, cifras, definiciones, atribuciones) y las contrasta con fuentes verificadas: qué está confirmado, qué tiene matices, qué está en disputa y en qué difieren las fuentes.</p><button class="btn peq" id="verifOtra">🔎 Contrastar con fuentes (3-8 min)</button></div>`;
+    c.innerHTML = `<div class="tarjeta"><b>¿Es todo cierto?</b><p class="suave peq" style="margin:.3rem 0">La IA extrae las afirmaciones clave de la lección (hechos, cifras, definiciones, atribuciones) y las contrasta con fuentes verificadas: qué está confirmado, qué tiene matices, qué está en disputa y en qué difieren las fuentes.</p><button class="btn peq" id="verifOtra">Contrastar con fuentes (3-8 min)</button></div>`;
   }
   const b = $("#verifOtra"); if (b) b.onclick = async () => {
     b.disabled = true; b.innerHTML = `<span class="cargando"></span> En cola…`;
     try { const j = await api("verificar/leccion", { tema: d.tema.id }); const r = await esperarTrabajo(j.trabajo, (t) => (b.innerHTML = `<span class="cargando"></span> ${esc(textoEstado(t))}`)); d.verificacion = r; d.verificando = false; montarVerificacionLeccion(d); }
-    catch (e) { b.textContent = "Error: " + e.message; }
+    catch (e) { b.textContent = "Error: " + e.message; b.disabled = false; }
   };
 }
 
@@ -2416,14 +2375,14 @@ async function montarAportadas(d) {
     return `<p class="peq" style="margin:.3rem 0">${esc(ap.resumen || "")}</p>
       <p class="peq suave" style="margin:.2rem 0">Contraste con otras fuentes: ✅ ${(res["confirmada"] || 0) + (res["confirmada con matices"] || 0)} confirmadas · ⚖️ ${res["en disputa"] || 0} en disputa · ❌ ${res["contradicha"] || 0} contradichas · ❔ ${res["sin evidencia"] || 0} sin evidencia</p>
       ${malas.length ? `<ul class="peq">${malas.map((x) => `<li><b>${esc(x.veredicto)}:</b> ${esc(x.afirmacion)}<br><span class="suave">${esc(x.matiz || "")}</span></li>`).join("")}</ul>` : ""}
-      ${(ap.referencias || []).length ? `<details><summary class="peq">📚 Referencias que cita (${ap.referencias.length})</summary><ul class="peq">${ap.referencias.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></details>` : ""}
-      ${(ap.enlaces || []).length ? `<details><summary class="peq">🔗 Enlaces del texto (${ap.enlaces.length})</summary><ul class="peq">${ap.enlaces.map((x) => `<li><a href="${escUrl(x)}" target="_blank" rel="noopener">${esc(x)}</a></li>`).join("")}</ul></details>` : ""}`;
+      ${(ap.referencias || []).length ? `<details><summary class="peq">Referencias que cita (${ap.referencias.length})</summary><ul class="peq">${ap.referencias.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></details>` : ""}
+      ${(ap.enlaces || []).length ? `<details><summary class="peq">Enlaces del texto (${ap.enlaces.length})</summary><ul class="peq">${ap.enlaces.map((x) => `<li><a href="${escUrl(x)}" target="_blank" rel="noopener">${esc(x)}</a></li>`).join("")}</ul></details>` : ""}`;
   };
-  c.innerHTML = `<details class="tarjeta"${lista.length ? " open" : ""}><summary><b>📎 Aportar una fuente</b> <span class="suave peq">${lista.length ? lista.length + " aportada(s)" : "¿una página bloquea a las IA? pega su texto"}</span></summary>
+  c.innerHTML = `<details class="tarjeta"${lista.length ? " open" : ""}><summary><b>Aportar una fuente</b> <span class="suave peq">${lista.length ? lista.length + " aportada(s)" : "¿una página bloquea a las IA? pega su texto"}</span></summary>
     <p class="suave peq" style="margin:.4rem 0">Abre la página en tu navegador, usa el <b>modo lector</b> (o una extensión como MarkDownload), copia el texto y pégalo aquí. La Academia lo resume, saca las referencias que cita y contrasta sus afirmaciones con otras fuentes. Además, al escribir o reescribir esta lección entra como la primera fuente. El análisis se hace en tu equipo.</p>
     <input type="text" id="apTit" placeholder="Título (opcional)"><input type="text" id="apUrl" placeholder="Dirección de la página (opcional)">
     <textarea id="apTxt" rows="7" placeholder="Pega aquí el texto de la página (mínimo 200 caracteres)"></textarea>
-    <div class="fila"><button class="btn pri" id="apEnviar">📎 Guardar y analizar</button><span id="apEstado" class="suave peq"></span></div>
+    <div class="fila"><button class="btn pri" id="apEnviar">Guardar y analizar</button><span id="apEstado" class="suave peq"></span></div>
     ${lista.map((a) => `<div class="tarjeta" style="margin-top:.6rem"><div class="fila entre"><b>${esc(a.titulo)}</b><button class="btn peq fantasma" data-ap-borrar="${esc(a.id)}">🗑️</button></div>
       <span class="suave peq">${a.caracteres.toLocaleString(LOC)} caracteres${a.url ? " · " + esc(a.url) : ""}</span>${ver(a)}</div>`).join("")}</details>`;
   $("#apEnviar").onclick = async () => {
@@ -2475,18 +2434,18 @@ async function montarRutaViva(cont, params) {
   const e = await api("ruta/estado?" + qs).catch(() => null);
   if (!e || e.error) { cont.innerHTML = ""; return; }
   const r = e.revision, mk = e.marcador || {};
-  cont.innerHTML = `<div class="tarjeta"><div class="fila entre"><b>🔄 Ruta viva</b><span class="suave peq">${e.listas}/${e.pendientes} lecciones listas${e.terminada ? " · ✓ completa" : ""}${e.en_cola ? ` · ⏳ ${e.en_cola} en cola` : ""}</span></div>
+  cont.innerHTML = `<div class="tarjeta"><div class="fila entre"><b>Ruta viva</b><span class="suave peq">${e.listas}/${e.pendientes} lecciones listas${e.terminada ? " · ✓ completa" : ""}${e.en_cola ? ` · ⏳ ${e.en_cola} en cola` : ""}</span></div>
     <p class="suave peq" style="margin:.3rem 0">Cada día se renueva el nivel profesional que pide el mercado${params.objetivo ? " (en las metas, el mapa de la frontera)" : ""} y se revisa la ruta: lo que falta se agrega solo y se preparan sus lecciones.
       ${r ? `Última revisión: ${new Date(r.fecha * 1000).toLocaleDateString(LOC)}.` : "Aún no se ha revisado."}${r && r.comparacion ? ` ${textoComparacionRuta(r.comparacion)}` : ""}${e.mercado_fecha ? ` Mercado: ${new Date(e.mercado_fecha * 1000).toLocaleDateString(LOC)}.` : ""}${mk.puede_actualizar_desde ? ` ${mk.puede_actualizar ? "Lista para revisar." : `Próxima revisión automática: ${new Date(mk.puede_actualizar_desde * 1000).toLocaleDateString(LOC)}.`}` : ""}</p>
     ${pintarPreparacion(e.preparacion)}
     ${r ? `<details${r.agregados.length ? " open" : ""}><summary class="peq"><b>Qué cambió</b>${r.agregados.length ? ` · ➕ ${r.agregados.length}` : ""}${r.en_declive.length ? ` · 📉 ${r.en_declive.length}` : ""}</summary>
       <p class="peq">${esc(r.resumen)}</p>
       ${r.agregados.length ? `<ul class="peq">${r.agregados.map((x) => `<li>${x.tipo === "modulo" ? "🆕 módulo" : "➕"} <b>${esc(x.t)}</b> en ${esc(x.modulo)}${x.ids && x.ids[0] ? ` · <a href="#/tema/${esc(x.ids[0])}">abrir</a>` : ""}<br><span class="suave">${esc(x.por_que)}</span></li>`).join("")}</ul>` : ""}
-      ${r.en_declive.length ? `<p class="peq"><b>📉 Pesan menos hoy</b> (no se borran):</p><ul class="peq">${r.en_declive.map((x) => `<li>${esc(x.tema)} — <span class="suave">${esc(x.por_que)}</span></li>`).join("")}</ul>` : ""}</details>` : ""}
+      ${r.en_declive.length ? `<p class="peq"><b>Pesan menos hoy</b> (no se borran):</p><ul class="peq">${r.en_declive.map((x) => `<li>${esc(x.tema)} — <span class="suave">${esc(x.por_que)}</span></li>`).join("")}</ul>` : ""}</details>` : ""}
     <div class="fila" style="margin-top:.5rem">
-      ${e.terminada && !e.en_cola ? `<span class="etq bien">✓ Ruta completa</span>` : `<button class="btn peq ${e.preparar ? "" : "pri"}" data-rv="preparar">📥 ${e.preparar ? "Preparando toda la ruta (re-encolar)" : "Preparar toda la ruta"}</button>`}
-      ${e.trabajo ? `<span class="etq medio"><span class="cargando"></span> ${esc(textoEstado(e.trabajo))}</span>` : `<button class="btn peq" data-rv="actualizar" title="Compara lo que ya tiene la ruta con lo que se encuentre hoy y solo revisa lo nuevo">🔄 Actualizar (comparar y aplicar lo nuevo)</button>
-        <button class="btn peq" data-rv="forzar" title="Rehace el mercado o la frontera y revisa la ruta completa, aunque no haya nada nuevo">⚡ Forzar actualización completa</button>`}</div></div>`;
+      ${e.terminada && !e.en_cola ? `<span class="etq bien">✓ Ruta completa</span>` : `<button class="btn peq ${e.preparar ? "" : "pri"}" data-rv="preparar">${e.preparar ? "Preparando toda la ruta (re-encolar)" : "Preparar toda la ruta"}</button>`}
+      ${e.trabajo ? `<span class="etq medio"><span class="cargando"></span> ${esc(textoEstado(e.trabajo))}</span>` : `<button class="btn peq" data-rv="actualizar" title="Compara lo que ya tiene la ruta con lo que se encuentre hoy y solo revisa lo nuevo">Actualizar (comparar y aplicar lo nuevo)</button>
+        <button class="btn peq" data-rv="forzar" title="Rehace el mercado o la frontera y revisa la ruta completa, aunque no haya nada nuevo">Forzar actualización completa</button>`}</div></div>`;
   $$("[data-rv]", cont).forEach((b) => (b.onclick = async (ev) => {
     ev.preventDefault(); b.disabled = true;
     if (b.dataset.rv === "preparar") {
@@ -2513,10 +2472,10 @@ const IMP = { esencial: ["🔴", "mal"], importante: ["🟡", "medio"], compleme
 function htmlRamas(d) {
   const R = d.ramas, t = (d.trabajos || {}).ramas;
   if (!R) return `<p class="suave peq">Aún no hay mapa. La IA arma el árbol completo de la meta (sub-ramas del campo, de campos vecinos y los fundamentos que de verdad se usan), marca lo esencial y agrega a tu ruta lo que falte para que no quede ningún hueco.</p>
-    ${t ? `<p><span class="cargando"></span> ${esc(textoEstado(t))}</p>` : `<button class="btn pri peq" data-lab="ramas">🌳 Mapear las sub-ramas</button>`}`;
+    ${t ? `<p><span class="cargando"></span> ${esc(textoEstado(t))}</p>` : `<button class="btn pri peq" data-lab="ramas">Mapear las sub-ramas</button>`}`;
   const cub = R.ramas.filter((x) => x.importancia !== "complementaria");
   const prom = cub.length ? cub.reduce((s, x) => s + (x.dominio || 0), 0) / cub.length : 0;
-  return `<div class="suave peq">${R.ramas.length} sub-ramas · dominio medio de lo esencial e importante: <b>${Math.round(prom * 100)} %</b>${R.fecha ? ` · mapa del ${new Date(R.fecha * 1000).toLocaleDateString(LOC)}` : ""}${t ? ` · <span class="cargando"></span> actualizando` : ` · <a href="javascript:void 0" data-lab="ramas">🔄 rehacer el mapa</a>`}</div>
+  return `<div class="suave peq">${R.ramas.length} sub-ramas · dominio medio de lo esencial e importante: <b>${Math.round(prom * 100)} %</b>${R.fecha ? ` · mapa del ${new Date(R.fecha * 1000).toLocaleDateString(LOC)}` : ""}${t ? ` · <span class="cargando"></span> actualizando` : ` · <a href="javascript:void 0" data-lab="ramas">rehacer el mapa</a>`}</div>
     ${R.ramas.map((x) => `<details class="peq" style="margin:.35rem 0"><summary><span class="etq ${IMP[x.importancia][1]}">${IMP[x.importancia][0]} ${esc(x.importancia)}</span> <b>${esc(x.nombre)}</b> · nivel ${x.nivel} ${x.dominio != null ? `<span class="etq ${x.dominio >= 0.8 ? "bien" : ""}">${Math.round(x.dominio * 100)} %</span>` : `<span class="etq mal">sin cubrir</span>`}</summary>
       <div style="margin:.3rem 0 .3rem 1rem">${esc(x.por_que)}<br><span class="suave">Temas clave: ${x.temas_clave.map(esc).join(" · ")}</span><br>${x.modulos.map((m) => m.primero ? `<a href="#/tema/${esc(m.primero)}">${esc(m.t)}</a>` : esc(m.t)).join(" · ")}</div></details>`).join("")}`;
 }
@@ -2534,14 +2493,14 @@ function htmlIdea(x) {
       ${i.modulos.length ? `<p><b>Ruta crítica (lo que necesitas):</b> ${i.modulos.map((r) => esc(nombreModulo(r))).join(" · ")}</p>` : ""}
       ${htmlNovedad(x.novedad)}</div>
     <div class="fila" style="margin-top:.4rem">${x.elegida ? `<span class="etq bien">⭐ tu proyecto: su ruta crítica va primero</span>` : `<button class="btn peq pri" data-elegir="${x.id}">⭐ Elegir como mi proyecto</button>`}
-      <button class="btn peq" data-pres="${x.id}">🎤 ${pr ? "Rehacer" : "Preparar"} la presentación</button><button class="btn peq" data-pares="${x.id}">🧑‍⚖️ ${rv ? "Otra" : ""} revisión de pares</button></div>
-    ${pr ? `<details class="peq" style="margin-top:.5rem"><summary><b>🎤 Presentación: ${esc(pr.titulo)}</b></summary>
+      <button class="btn peq" data-pres="${x.id}">${pr ? "Rehacer" : "Preparar"} la presentación</button><button class="btn peq" data-pares="${x.id}">${rv ? "Otra" : ""} revisión de pares</button></div>
+    ${pr ? `<details class="peq" style="margin-top:.5rem"><summary><b>Presentación: ${esc(pr.titulo)}</b></summary>
       <p><b>Resumen</b></p><p>${esc(pr.resumen)}</p><p><b>Estructura</b></p><ol>${pr.estructura.map((e) => `<li><b>${esc(e.seccion)}:</b> ${esc(e.contenido)}</li>`).join("")}</ol>
       <details><summary><b>Guion de 10 minutos</b></summary><div class="leccion" data-md-idea="${esc(pr.guion_10min)}"></div></details>
-      <p><b>❓ Preguntas difíciles del público</b></p><ul>${pr.preguntas_dificiles.map((q) => `<li><b>${esc(q.pregunta)}</b><br>${esc(q.como_responder)}</li>`).join("")}</ul>
-      <p><b>📅 Plan de validación</b></p><ul>${pr.plan_validacion.map((v) => `<li>Semana ${v.semana}: ${esc(v.tarea)} → <i>${esc(v.entregable)}</i></li>`).join("")}</ul>
-      ${pr.que_dominar.length ? `<p><b>📚 Domina a fondo antes de presentar:</b> ${pr.que_dominar.map(esc).join(" · ")}</p>` : ""}</details>` : ""}
-    ${rv ? `<details class="peq" style="margin-top:.5rem"><summary><b>🧑‍⚖️ Revisión de pares</b> ${rv.revisores.map((r) => `<span class="etq">${r.puntaje}/10</span>`).join(" ")}</summary>
+      <p><b>Preguntas difíciles del público</b></p><ul>${pr.preguntas_dificiles.map((q) => `<li><b>${esc(q.pregunta)}</b><br>${esc(q.como_responder)}</li>`).join("")}</ul>
+      <p><b>Plan de validación</b></p><ul>${pr.plan_validacion.map((v) => `<li>Semana ${v.semana}: ${esc(v.tarea)} → <i>${esc(v.entregable)}</i></li>`).join("")}</ul>
+      ${pr.que_dominar.length ? `<p><b>Domina a fondo antes de presentar:</b> ${pr.que_dominar.map(esc).join(" · ")}</p>` : ""}</details>` : ""}
+    ${rv ? `<details class="peq" style="margin-top:.5rem"><summary><b>Revisión de pares</b> ${rv.revisores.map((r) => `<span class="etq">${r.puntaje}/10</span>`).join(" ")}</summary>
       ${rv.revisores.map((r) => `<p><b>${esc(r.perfil)}</b> · ${r.puntaje}/10 · <i>${esc(r.veredicto)}</i><br>✅ ${esc(r.fortalezas)}<br>❌ ${esc(r.debilidades)}<br>👉 ${esc(r.pide)}</p>`).join("")}
       <p><b>Cambios prioritarios:</b></p><ol>${rv.cambios_prioritarios.map((c) => `<li>${esc(c)}</li>`).join("")}</ol></details>` : ""}</details>`;
 }
@@ -2549,7 +2508,7 @@ function htmlLab(d, f) {
   const t = (d.trabajos || {}).ideas;
   return `<p class="suave peq">La meta final: presentar algo lo más innovador posible. La IA propone ideas que atacan los problemas abiertos de la frontera y las cruza con lo que ya sabes; cada una se <b>compara con trabajos publicados reales</b> para medir su novedad. Elige tu proyecto (su ruta crítica pasa primero), prepara la presentación y somételo a una revisión de pares simulada.</p>
     ${!f ? `<p class="peq">Primero hace falta el mapa de la 🔭 frontera.</p>` : t ? `<p><span class="cargando"></span> ${esc(textoEstado(t))} (10-25 min: genera y busca trabajos parecidos para cada idea)</p>`
-      : `<div class="fila"><input type="text" id="labEnfoque" placeholder="(Opcional) enfoque: «algo con hardware barato», «aplicado a Colombia»…" style="flex:1"><button class="btn pri" data-lab="ideas">🚀 ${d.ideas.length ? "Más ideas" : "Generar ideas"}</button></div>`}
+      : `<div class="fila"><input type="text" id="labEnfoque" placeholder="(Opcional) enfoque: «algo con hardware barato», «aplicado a Colombia»…" style="flex:1"><button class="btn pri" data-lab="ideas">${d.ideas.length ? "Más ideas" : "Generar ideas"}</button></div>`}
     ${d.ideas.map(htmlIdea).join("")}`;
 }
 function montarLab(o, caja, recargar) {
@@ -2589,7 +2548,7 @@ async function montarDominio(o) {
   if (d.error) { caja.innerHTML = ""; return; }
   const P = d.programa, prog = P.programa, f = d.frontera;
   const estadoProg = !prog ? `<p class="suave peq" style="margin:.3rem 0">Sin plazo, a tu meta diaria te tomaría ~${plazo(P.dias_a_tu_meta)}${P.dias_a_tu_ritmo ? ` (a tu ritmo real, ~${plazo(P.dias_a_tu_ritmo)})` : ""}: ${P.faltan} temas, ~${P.horas} h de estudio. Ponle fecha y la Academia lo prioriza y te dice si vas a tiempo.</p>
-      <div class="fila"><select id="plazoSel" style="width:auto">${PLAZOS.map(([s, t]) => `<option value="${s}" ${s === 8 ? "selected" : ""}>${t}</option>`).join("")}</select><button class="btn pri" id="plazoPoner">📅 Ponerle plazo</button></div>`
+      <div class="fila"><select id="plazoSel" style="width:auto">${PLAZOS.map(([s, t]) => `<option value="${s}" ${s === 8 ? "selected" : ""}>${t}</option>`).join("")}</select><button class="btn pri" id="plazoPoner">Ponerle plazo</button></div>`
     : `<div class="stats" style="margin:.4rem 0">
         <div class="stat"><b>${P.dias_restantes}</b><span>días restantes (hasta ${fechaCorta(P.fin)})</span></div>
         <div class="stat"><b>${P.faltan}</b><span>temas por dominar (~${P.horas} h)</span></div>
@@ -2599,27 +2558,27 @@ async function montarDominio(o) {
       <details><summary class="peq"><b>Hitos semana a semana</b></summary>${P.hitos.map((h) => `<div class="peq" style="margin:.4rem 0"><b>Semana ${h.semana}</b> (desde ${fechaCorta(h.desde)}) · ${h.temas} temas: ${h.modulos.map((m) => `<a href="#/tema/${m.primero}">${esc(m.t)}</a> (${m.temas})`).join(" · ")}</div>`).join("")}</details>
       <div class="fila" style="margin-top:.4rem"><select id="plazoSel" style="width:auto">${PLAZOS.map(([s, t]) => `<option value="${s}" ${s === prog.semanas ? "selected" : ""}>${t}</option>`).join("")}</select><button class="btn peq" id="plazoPoner">Cambiar plazo (empieza hoy)</button><button class="btn peq fantasma" id="plazoQuitar">Quitar plazo</button></div>`;
   const fr = !f ? (d.frontera_trabajo ? `<p><span class="cargando"></span> Mapeando la frontera: ${esc(textoEstado(d.frontera_trabajo))} (5-15 min)</p>`
-      : `<p class="suave peq">Aún no hay mapa. La IA busca revisiones recientes, lo más citado de los últimos 2 años y preprints de arXiv (OpenAlex), más problemas abiertos y conferencias en la web, y arma el mapa del estado del arte.</p><button class="btn pri" id="frGen">🔭 Mapear la frontera</button>`)
-    : `<div class="suave peq">Mapa v${f.version} del ${fechaCorta(f.creada)} · se renueva solo cada 30 días ${d.frontera_trabajo ? `· <span class="cargando"></span> actualizando…` : `· <a href="javascript:void 0" id="frGen">🔄 actualizar ahora</a>`}</div>
-      ${f.que_cambio ? `<div class="tarjeta" style="border-color:var(--medio);margin:.5rem 0"><b>🆕 Qué cambió desde el mapa anterior</b><p class="peq" style="margin:.3rem 0 0">${conRefs(f.que_cambio, f)}</p></div>` : ""}
+      : `<p class="suave peq">Aún no hay mapa. La IA busca revisiones recientes, lo más citado de los últimos 2 años y preprints de arXiv (OpenAlex), más problemas abiertos y conferencias en la web, y arma el mapa del estado del arte.</p><button class="btn pri" id="frGen">Mapear la frontera</button>`)
+    : `<div class="suave peq">Mapa v${f.version} del ${fechaCorta(f.creada)} · se renueva solo cada 30 días ${d.frontera_trabajo ? `· <span class="cargando"></span> actualizando…` : `· <a href="javascript:void 0" id="frGen">actualizar ahora</a>`}</div>
+      ${f.que_cambio ? `<div class="tarjeta" style="border-color:var(--medio);margin:.5rem 0"><b>Qué cambió desde el mapa anterior</b><p class="peq" style="margin:.3rem 0 0">${conRefs(f.que_cambio, f)}</p></div>` : ""}
       ${(f.temas_agregados || []).length ? `<p class="peq">➕ Temas nuevos agregados a tu ruta (módulo «🔭 Frontera viva»): ${f.temas_agregados.map(esc).join(" · ")}</p>` : ""}
-      <details open><summary><b>🧭 Estado del arte</b></summary><div class="leccion peq" id="frEstado"></div></details>
-      <details><summary><b>🧪 Líneas de investigación activas (${f.lineas.length})</b></summary>${f.lineas.map((l) => `<div class="peq" style="margin:.5rem 0"><b>${esc(l.nombre)}</b> <span class="etq ${l.madurez === "emergente" ? "medio" : l.madurez === "en auge" ? "bien" : ""}">${esc(l.madurez)}</span> ${l.refs.map((r) => conRefs(r, f)).join(" ")}<br>${esc(l.que_es)}<br><i>Por qué importa:</i> ${esc(l.por_que_importa)}</div>`).join("")}</details>
-      <details><summary><b>❓ Problemas abiertos (${f.problemas_abiertos.length})</b></summary>${f.problemas_abiertos.map((x) => `<div class="peq" style="margin:.5rem 0"><b>${esc(x.problema)}</b> ${x.refs.map((r) => conRefs(r, f)).join(" ")}<br><i>Por qué es difícil:</i> ${esc(x.por_que_es_dificil)}<br><i>Qué haría falta:</i> ${esc(x.que_haria_falta)}</div>`).join("")}</details>
-      <details><summary><b>🗣️ Vocabulario de las charlas (${f.vocabulario.length})</b></summary><dl class="peq">${f.vocabulario.map((v) => `<dt><b>${esc(v.termino)}</b></dt><dd style="margin:0 0 .4rem 1rem">${esc(v.significado)}</dd>`).join("")}</dl></details>
-      ${f.conferencias.length ? `<details><summary><b>🎤 Conferencias y espacios del tema</b></summary><ul class="peq">${f.conferencias.map((c) => `<li><b>${esc(c.nombre)}</b> ${conRefs(c.ref, f)} — ${esc(c.nota)}</li>`).join("")}</ul></details>` : ""}
-      <h3>📄 Papers para leer (en orden)</h3><p class="suave peq">La habilidad de una conferencia es leer investigación. «Lectura guiada»: contexto, requisitos enlazados a tu ruta, glosario y 6 preguntas que la IA corrige. Tú lees el paper.</p>
+      <details open><summary><b>Estado del arte</b></summary><div class="leccion peq" id="frEstado"></div></details>
+      <details><summary><b>Líneas de investigación activas (${f.lineas.length})</b></summary>${f.lineas.map((l) => `<div class="peq" style="margin:.5rem 0"><b>${esc(l.nombre)}</b> <span class="etq ${l.madurez === "emergente" ? "medio" : l.madurez === "en auge" ? "bien" : ""}">${esc(l.madurez)}</span> ${l.refs.map((r) => conRefs(r, f)).join(" ")}<br>${esc(l.que_es)}<br><i>Por qué importa:</i> ${esc(l.por_que_importa)}</div>`).join("")}</details>
+      <details><summary><b>Problemas abiertos (${f.problemas_abiertos.length})</b></summary>${f.problemas_abiertos.map((x) => `<div class="peq" style="margin:.5rem 0"><b>${esc(x.problema)}</b> ${x.refs.map((r) => conRefs(r, f)).join(" ")}<br><i>Por qué es difícil:</i> ${esc(x.por_que_es_dificil)}<br><i>Qué haría falta:</i> ${esc(x.que_haria_falta)}</div>`).join("")}</details>
+      <details><summary><b>Vocabulario de las charlas (${f.vocabulario.length})</b></summary><dl class="peq">${f.vocabulario.map((v) => `<dt><b>${esc(v.termino)}</b></dt><dd style="margin:0 0 .4rem 1rem">${esc(v.significado)}</dd>`).join("")}</dl></details>
+      ${f.conferencias.length ? `<details><summary><b>Conferencias y espacios del tema</b></summary><ul class="peq">${f.conferencias.map((c) => `<li><b>${esc(c.nombre)}</b> ${conRefs(c.ref, f)} — ${esc(c.nota)}</li>`).join("")}</ul></details>` : ""}
+      <h3>Papers para leer (en orden)</h3><p class="suave peq">La habilidad de una conferencia es leer investigación. «Lectura guiada»: contexto, requisitos enlazados a tu ruta, glosario y 6 preguntas que la IA corrige. Tú lees el paper.</p>
       ${(f.papers_clave.length ? f.papers_clave : f.papers.slice(0, 6).map((p, i) => ({ p: i + 1, por_que: "" }))).map((k) => { const p = f.papers[k.p - 1]; const hecha = d.lecturas.find((l) => l.openalex === p.openalex);
         return `<div class="tarjeta" style="margin:.4rem 0"><div class="peq"><span class="etq">${esc(p.clase || "")}</span> ${esc(p.autores)} (${p.anio}) · ${p.citas} citas${p.abierto ? ` · <a href="${escUrl(p.abierto)}" target="_blank" rel="noopener">texto libre</a>` : ""}</div>
           <b><a href="${escUrl(p.url)}" target="_blank" rel="noopener">${esc(p.titulo)}</a></b>${k.por_que ? `<div class="suave peq">${esc(k.por_que)}</div>` : ""}
-          <div class="fila" style="margin-top:.4rem">${hecha ? `<button class="btn peq" onclick="ir('paper/${hecha.id}')">📄 Seguir la lectura (${hecha.respondidas}/${hecha.total}${hecha.promedio != null ? ` · ${hecha.promedio}/100` : ""})</button>` : `<button class="btn peq pri" data-guia="${k.p}">📄 Lectura guiada</button>`}</div></div>`; }).join("")}
+          <div class="fila" style="margin-top:.4rem">${hecha ? `<button class="btn peq" onclick="ir('paper/${hecha.id}')">Seguir la lectura (${hecha.respondidas}/${hecha.total}${hecha.promedio != null ? ` · ${hecha.promedio}/100` : ""})</button>` : `<button class="btn peq pri" data-guia="${k.p}">Lectura guiada</button>`}</div></div>`; }).join("")}
       <details><summary class="suave peq">Todos los papers del mapa (${f.papers.length})</summary><ol class="peq">${f.papers.map((p) => `<li>${esc(p.clase || "")} · <a href="${escUrl(p.url)}" target="_blank" rel="noopener">${esc(p.titulo)}</a> (${p.anio}, ${p.citas} citas)</li>`).join("")}</ol></details>`;
-  caja.innerHTML = `<div class="tarjeta"><h2 style="margin-top:0">📅 Plan con plazo</h2>${estadoProg}
-      <div class="fila entre" style="margin-top:.6rem;border-top:1px solid var(--borde);padding-top:.6rem"><div class="peq"><b>🎯 Ubícame en esta meta</b><div class="suave">Lo más rápido es no estudiar lo que ya sabes: 4-6 pruebas de nivel en búsqueda binaria por toda la ruta (cada una que pasas da por sabidos sus requisitos).</div></div><button class="btn peq" id="ubMeta">Empezar</button></div></div>
-    <div class="tarjeta"><h2 style="margin-top:0">🌳 Sub-ramas que necesitas</h2>${htmlRamas(d)}</div>
-    <div class="tarjeta"><h2 style="margin-top:0">🔭 Frontera viva</h2>${fr}</div>
-    <div class="tarjeta"><h2 style="margin-top:0">🚀 Laboratorio de innovación</h2>${htmlLab(d, f)}</div>
-    <div class="tarjeta"><h2 style="margin-top:0">💡 Tu propia idea</h2><p class="suave peq">¿Se te ocurrió algo? La IA la contrasta con los problemas abiertos, los papers del mapa y una búsqueda de trabajos parecidos (novedad real): originalidad, viabilidad, si ya existe, el siguiente paso y cómo presentarla.</p>
+  caja.innerHTML = `<div class="tarjeta"><h2 style="margin-top:0">Plan con plazo</h2>${estadoProg}
+      <div class="fila entre" style="margin-top:.6rem;border-top:1px solid var(--borde);padding-top:.6rem"><div class="peq"><b>Ubícame en esta meta</b><div class="suave">Lo más rápido es no estudiar lo que ya sabes: 4-6 pruebas de nivel en búsqueda binaria por toda la ruta (cada una que pasas da por sabidos sus requisitos).</div></div><button class="btn peq" id="ubMeta">Empezar</button></div></div>
+    <div class="tarjeta"><h2 style="margin-top:0">Sub-ramas que necesitas</h2>${htmlRamas(d)}</div>
+    <div class="tarjeta"><h2 style="margin-top:0">Frontera viva</h2>${fr}</div>
+    <div class="tarjeta"><h2 style="margin-top:0">Laboratorio de innovación</h2>${htmlLab(d, f)}</div>
+    <div class="tarjeta"><h2 style="margin-top:0">Tu propia idea</h2><p class="suave peq">¿Se te ocurrió algo? La IA la contrasta con los problemas abiertos, los papers del mapa y una búsqueda de trabajos parecidos (novedad real): originalidad, viabilidad, si ya existe, el siguiente paso y cómo presentarla.</p>
       <textarea id="apTexto" placeholder="Ej.: ¿Se podría usar … para medir … sin …?"></textarea><div class="fila" style="margin-top:.4rem"><button class="btn pri" id="apEnviar">Evaluar mi idea</button><span id="apEstado" class="suave peq"></span></div>
       ${d.aportes.map(htmlAporte).join("")}</div>`;
   montarLab(o, caja, () => { if (location.hash.includes("objetivos/" + o.id)) montarDominio(o); });
@@ -2660,11 +2619,11 @@ VISTAS.paper = async ([id]) => {
     <div class="suave peq" style="margin-top:.5rem">📄 Lectura guiada · ${esc(p.clase || "")} · ${esc(p.autores)} (${p.anio}) · ${p.citas} citas</div>
     <h1 style="margin-top:.2rem">${esc(p.titulo)}</h1>
     <div class="fila"><a class="btn pri" href="${escUrl(p.abierto || p.url)}" target="_blank" rel="noopener">${p.abierto ? "📖 Abrir el texto libre" : "📖 Abrir el paper"}</a>${p.abierto && p.url !== p.abierto ? `<a class="btn" href="${escUrl(p.url)}" target="_blank" rel="noopener">Ficha (DOI)</a>` : ""}</div>
-    <div class="tarjeta"><b>💡 Idea central</b><p style="margin:.3rem 0">${esc(g.idea_central)}</p><b>Por qué importa</b><p class="peq" style="margin:.3rem 0">${esc(g.por_que_importa)}</p></div>
-    <details class="tarjeta" open><summary><b>🧭 Cómo leerlo</b></summary><div class="leccion peq" id="pComo"></div></details>
-    ${g.requisitos.length ? `<details class="tarjeta"><summary><b>🧱 Lo que necesitas saber antes (${g.requisitos.length})</b></summary>${g.requisitos.map((r) => `<div class="peq" style="margin:.4rem 0"><b>${esc(r.concepto)}</b>: ${esc(r.explicacion)}${r.tema ? ` · <a href="#/tema/${esc(r.tema)}">estudiarlo en tu ruta →</a>` : ""}</div>`).join("")}</details>` : ""}
-    ${g.glosario.length ? `<details class="tarjeta"><summary><b>🗣️ Glosario (${g.glosario.length})</b></summary><dl class="peq">${g.glosario.map((v) => `<dt><b>${esc(v.termino)}</b></dt><dd style="margin:0 0 .4rem 1rem">${esc(v.significado)}</dd>`).join("")}</dl></details>` : ""}
-    <h2>✍️ Responde mientras lees</h2><p class="suave peq">Con tus palabras, sin copiar. La IA corrige como un investigador del tema: premia tu razonamiento y la crítica bien fundada.</p>
+    <div class="tarjeta"><b>Idea central</b><p style="margin:.3rem 0">${esc(g.idea_central)}</p><b>Por qué importa</b><p class="peq" style="margin:.3rem 0">${esc(g.por_que_importa)}</p></div>
+    <details class="tarjeta" open><summary><b>Cómo leerlo</b></summary><div class="leccion peq" id="pComo"></div></details>
+    ${g.requisitos.length ? `<details class="tarjeta"><summary><b>Lo que necesitas saber antes (${g.requisitos.length})</b></summary>${g.requisitos.map((r) => `<div class="peq" style="margin:.4rem 0"><b>${esc(r.concepto)}</b>: ${esc(r.explicacion)}${r.tema ? ` · <a href="#/tema/${esc(r.tema)}">estudiarlo en tu ruta →</a>` : ""}</div>`).join("")}</details>` : ""}
+    ${g.glosario.length ? `<details class="tarjeta"><summary><b>Glosario (${g.glosario.length})</b></summary><dl class="peq">${g.glosario.map((v) => `<dt><b>${esc(v.termino)}</b></dt><dd style="margin:0 0 .4rem 1rem">${esc(v.significado)}</dd>`).join("")}</dl></details>` : ""}
+    <h2>Responde mientras lees</h2><p class="suave peq">Con tus palabras, sin copiar. La IA corrige como un investigador del tema: premia tu razonamiento y la crítica bien fundada.</p>
     ${g.preguntas.map((q, i) => { const r = d.respuestas[i]; return `<div class="tarjeta" data-pq="${i}"><div class="suave peq">${TIPO_PREG[q.tipo] || q.tipo}</div><div class="pq"></div>
       <textarea placeholder="Tu respuesta…">${esc(r ? r.respuesta : "")}</textarea>
       <div class="fila" style="margin-top:.4rem"><button class="btn peq pri" data-corr="${i}">${r ? "Corregir de nuevo" : "Corregir"}</button></div><div class="nota">${r ? notaIA(r.nota) : ""}</div>
@@ -2697,9 +2656,9 @@ function barrasH(filas_, { valor, nombre, texto, max, color }) {
 }
 // 📖 Lectura medida (velocidad por idioma y fórmulas, lecturas completas, avance por actividad): panel y reporte
 function htmlLectura(x) {
-  if (!x || !x.sesiones) return `<h2>📖 Cómo lees</h2><div class="tarjeta"><p class="suave">Aún sin datos: se mide sola mientras lees lecciones, noticias a fondo y lecturas guiadas (solo cuenta el tiempo con actividad real).</p></div>`;
+  if (!x || !x.sesiones) return `<h2>Cómo lees</h2><div class="tarjeta"><p class="suave">Aún sin datos: se mide sola mientras lees lecciones, noticias a fondo y lecturas guiadas (solo cuenta el tiempo con actividad real).</p></div>`;
   const hace = (t) => new Date(t * 1000).toLocaleDateString(LOC, { day: "numeric", month: "short" });
-  return `<h2>📖 Cómo lees</h2><div class="tarjeta">
+  return `<h2>Cómo lees</h2><div class="tarjeta">
     <div class="stats"><div class="stat"><b>${x.wpm_base}</b><span>palabras/min en español${x.propia ? "" : " (estimado: aún sin datos propios)"}</span></div>
       <div class="stat"><b>${x.completas}/${x.sesiones}</b><span>lecturas terminadas (30 d)</span></div></div>
     ${x.velocidades.length ? `<table class="tabla"><tr><th>Tipo de texto</th><th>Velocidad</th><th>Tiempo leído</th></tr>${x.velocidades.map((v) =>
@@ -2723,20 +2682,20 @@ VISTAS.progreso = async () => {
     ${meta || a.grupo === "Idiomas" ? "" : filaMercado(a)}</div>`;
   const filaMercado = (a) => {
     const m = a.mercado;
-    if (!m) return `<button class="btn peq fantasma" style="margin-top:.3rem" data-mercado="${a.id}">📊 Medir contra lo que pide hoy el mercado</button>`;
+    if (!m) return `<button class="btn peq fantasma" style="margin-top:.3rem" data-mercado="${a.id}">Medir contra lo que pide hoy el mercado</button>`;
     const lista = (xs, f) => xs.length ? `<ul class="peq">${xs.map(f).join("")}</ul>` : `<p class="suave peq">—</p>`;
     const TEND = { nueva: "🆕", "en alza": "📈", estable: "➖", "en declive": "📉" };
-    return `<details class="mercado"><summary class="peq">📊 <b>Según lo que pide hoy el mercado: ${esc(m.etiqueta)}</b>
+    return `<details class="mercado"><summary class="peq"><b>Según lo que pide hoy el mercado: ${esc(m.etiqueta)}</b>
         ${m.siguiente ? ` · ${Math.round(Math.min(1, m.progreso_siguiente) * 100)} % hacia ${esc(m.rol_siguiente || "")}` : " · nivel máximo 🏆"}
         ${m.nivel < a.nivel ? ` <span class="etq medio">por debajo del nivel de la ruta</span>` : ""}</summary>
       <p class="peq">${esc(m.resumen)}</p>
       <b class="peq">Qué cambió en 5 años</b>${lista(m.cambios_5_anios, (x) => `<li>${esc(x)}</li>`)}
       <b class="peq">Te falta para subir (de lo que la Academia enseña)</b>${lista(m.brechas, (b) => `<li>${TEND[b.tendencia] || ""} <b>N${b.nivel}</b> ${esc(b.competencia)} · ${Math.round(b.cobertura * 100)} %${b.modulos.length ? ` → ${b.modulos.map((x) => `<a href="#/ruta/${esc(x.ref.split(".")[0])}">${esc(x.t)}</a>`).join(", ")}` : ""}</li>`)}
       ${m.fuera_del_curriculo.length ? `<b class="peq">Lo piden pero tu ruta aún no lo enseña</b>${lista(m.fuera_del_curriculo, (b) => `<li>${TEND[b.tendencia] || ""} <b>N${b.nivel}</b> ${esc(b.competencia)}</li>`)}<p class="suave peq">Puedes cubrirlo creando un 🎯 objetivo con estas competencias.</p>` : ""}
-      ${m.en_declive.length ? `<p class="peq"><b>📉 Pesa cada vez menos:</b> ${m.en_declive.map(esc).join("; ")}</p>` : ""}
+      ${m.en_declive.length ? `<p class="peq"><b>Pesa cada vez menos:</b> ${m.en_declive.map(esc).join("; ")}</p>` : ""}
       <details><summary class="suave peq">Qué se exige hoy en cada nivel</summary>${m.referente.map((n) => `<p class="peq" style="margin:.4rem 0 .1rem"><b>${n.nivel}. ${esc(n.rol)}</b> · tu cobertura ${Math.round((m.por_nivel[n.nivel] || 0) * 100)} %</p><ul class="peq">${n.competencias.map((c) => `<li>${TEND[c.tendencia] || ""} ${esc(c.competencia)} <span class="suave">· ${c.cobertura == null ? "no está en la ruta" : Math.round(c.cobertura * 100) + " %"}</span></li>`).join("")}</ul>`).join("")}</details>
       <p class="suave peq">Referente armado el ${new Date(m.fecha * 1000).toLocaleDateString(LOC)} con ${m.fuentes.length} fuentes web (${m.fuentes.slice(0, 3).map((f) => `<a href="${escUrl(f.url)}" target="_blank" rel="noopener">${esc((f.titulo || "").slice(0, 40))}</a>`).join(", ")}…). Se renueva solo cada mes.
-        <button class="btn peq fantasma" data-mercado="${a.id}">🔄 Actualizar ahora</button></p></details>`;
+        <button class="btn peq fantasma" data-mercado="${a.id}">Actualizar ahora</button></p></details>`;
   };
   const L = lp.largo, C = lp.cambios;
   const fmtC = (f, v) => v == null ? "—" : f.unidad === "%" ? pct(v) : `${Math.round(v * 10) / 10}${f.unidad ? " " + f.unidad : ""}`;
@@ -2746,10 +2705,10 @@ VISTAS.progreso = async () => {
     ["olvidando", "Olvidándose (60-80 %)", "var(--medio)"], ["olvidada", "Probablemente olvidada (<60 %)", "var(--mal)"], ["nueva", "Nueva (sin repasar)", "var(--panel2)"]];
   const grupos = {}; p.areas.forEach((a) => (grupos[a.grupo] = grupos[a.grupo] || []).push(a));
   const r = d.resultados;
-  vista.innerHTML = `<div class="fila entre"><h1 style="margin:0">📈 Cómo aprendes</h1>
-      <button class="btn peq" onclick="ir('reporte')">📄 Reporte completo</button></div>
+  vista.innerHTML = `<div class="fila entre"><h1 style="margin:0">Cómo aprendes</h1>
+      <button class="btn peq" onclick="ir('reporte')">Reporte completo</button></div>
     <div class="stats">
-      <div class="stat"><b>🔥 ${p.racha}</b><span>días seguidos</span></div>
+      <div class="stat"><b>${p.racha}</b><span>días seguidos</span></div>
       <div class="stat"><b>${d.minutos_30}</b><span>minutos en 30 días</span></div>
       <div class="stat"><b>${d.dias_activos_14}/14</b><span>días activos</span></div>
       <div class="stat"><b>${pct(r.repaso)}</b><span>retención real (30 d)</span></div>
@@ -2757,27 +2716,27 @@ VISTAS.progreso = async () => {
       <div class="stat"><b>${d.seg_por_tarjeta ?? "—"}<small class="suave"> s</small></b><span>por tarjeta</span></div>
     </div>
     <div class="subnav">
-      <button data-tab="resumen">💡 Resumen</button>
-      <button data-tab="nivel">🎓 Nivel y mercado</button>
-      <button data-tab="plazo">⏱️ Corto y largo plazo</button>
-      <button data-tab="habitos">🕐 Horarios y métodos</button>
-      <button data-tab="memoria">🧩 Memoria y áreas</button>
+      <button data-tab="resumen">Resumen</button>
+      <button data-tab="nivel">Nivel y mercado</button>
+      <button data-tab="plazo">Corto y largo plazo</button>
+      <button data-tab="habitos">Horarios y métodos</button>
+      <button data-tab="memoria">Memoria y áreas</button>
     </div>
 
     <section data-tab-panel="resumen">
-      <div class="tarjeta" style="border-color:var(--acento)"><div class="fila entre"><b>🧪 Chequeo semanal</b>
+      <div class="tarjeta" style="border-color:var(--acento)"><div class="fila entre"><b>Chequeo semanal</b>
         <button class="btn peq ${ch.abierto ? "pri" : ""}" onclick="ir('chequeo')">${ch.abierto ? "Hacer el chequeo pendiente" : "Ver chequeos"}</button></div>
         <p class="suave peq" style="margin:.3rem 0 0">Cada ${DIAS[ch.dia]} te examina de lo que estudiaste y detecta qué olvidaste.
         ${ch.historial.filter((x) => x.puntaje != null).slice(0, 1).map((x) => `Último: <b>${pct(x.puntaje)}</b> recordado (${x.retenidos} ✓ · ${x.olvidados} ✗).`).join("")}</p></div>
-      <h2>💡 Lo que dicen tus datos</h2>
+      <h2>Lo que dicen tus datos</h2>
       <div class="tarjeta"><ul class="consejos">${d.consejos.map((c) => `<li>${md(c).replace(/^<p>|<\/p>\s*$/g, "")}</li>`).join("")}</ul></div>
-      ${lp.plan.ajustes.length ? `<h2>🧭 Cómo se adapta tu estudio</h2><div class="tarjeta"><ul class="consejos">${lp.plan.ajustes.map((a) => `<li>${esc(a)}</li>`).join("")}</ul>
+      ${lp.plan.ajustes.length ? `<h2>Cómo se adapta tu estudio</h2><div class="tarjeta"><ul class="consejos">${lp.plan.ajustes.map((a) => `<li>${esc(a)}</li>`).join("")}</ul>
         <p class="suave peq" style="margin-bottom:0">Las lecciones, el tutor y los chequeos también reciben esto: «${esc(lp.plan.adaptacion || "aún sin patrones")}».</p></div>` : ""}
-      <h2>🔄 Cómo ha cambiado tu forma de aprender</h2>
+      <h2>Cómo ha cambiado tu forma de aprender</h2>
       <div class="tarjeta"><p class="suave peq" style="margin-top:0">Comparativa semanal frente a hace 4 y 12 semanas.</p>
         ${C.notas.length ? `<ul class="consejos">${C.notas.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : `<p class="suave">${C.historial.length < 2 ? "Se necesitan al menos 4 semanas de datos para comparar." : "Sin cambios notables respecto a hace 4 semanas."}</p>`}
         <table class="tabla"><tr><th>Indicador</th><th>Ahora</th><th>Hace ~4 sem</th><th>Hace ~12 sem</th></tr>${C.filas.map((f) => `<tr><td>${esc(f.nombre)}</td><td><b>${fmtC(f, f.ahora)}</b></td><td>${fmtC(f, f.hace4)}</td><td>${fmtC(f, f.hace12)}</td></tr>`).join("")}</table></div>
-      ${d.informe ? `<details class="tarjeta"><summary><b>🧑‍🏫 Informe semanal de tu coach (IA)</b> <span class="suave peq">· ${new Date(d.informe.creado * 1000).toLocaleDateString(LOC)}</span></summary><div class="leccion" id="informe"></div></details>` : ""}
+      ${d.informe ? `<details class="tarjeta"><summary><b>Informe semanal de tu coach (IA)</b> <span class="suave peq">· ${new Date(d.informe.creado * 1000).toLocaleDateString(LOC)}</span></summary><div class="leccion" id="informe"></div></details>` : ""}
     </section>
 
     <section data-tab-panel="nivel" hidden>
@@ -2785,34 +2744,34 @@ VISTAS.progreso = async () => {
         ${activas.map((a) => filaNivel(a)).join("") || `<p class="suave">Activa áreas en Ajustes.</p>`}
         ${inactivas.length ? `<details><summary class="suave peq">Áreas sin prioridad (${inactivas.length})</summary>${inactivas.map((a) => filaNivel(a)).join("")}</details>` : ""}</div>
       ${nv.metas.length ? `<div class="tarjeta"><b>Tus metas</b>${nv.metas.map((m) => filaNivel(m, true)).join("")}</div>` : ""}
-      ${nv.historial.length ? `<details class="tarjeta"><summary><b>📜 Historial de niveles</b></summary><ul class="consejos">${nv.historial.map((h) => `<li>${new Date(h.fecha * 1000).toLocaleDateString(LOC)} · ${esc(h.nombre)}: ${h.a > h.de ? "⬆️ subiste a" : "⬇️ bajaste a"} <b>${esc(h.examen || h.etiqueta)}</b></li>`).join("")}</ul></details>` : ""}
+      ${nv.historial.length ? `<details class="tarjeta"><summary><b>Historial de niveles</b></summary><ul class="consejos">${nv.historial.map((h) => `<li>${new Date(h.fecha * 1000).toLocaleDateString(LOC)} · ${esc(h.nombre)}: ${h.a > h.de ? "⬆️ subiste a" : "⬇️ bajaste a"} <b>${esc(h.examen || h.etiqueta)}</b></li>`).join("")}</ul></details>` : ""}
     </section>
 
     <section data-tab-panel="plazo" hidden>
-      <h2>⏱️ Corto plazo</h2>
+      <h2>Corto plazo</h2>
       <div class="stats">
         <div class="stat"><b>${pct(L.pulso_media)}</b><span>pulso diario (30 d)</span></div>
         <div class="stat"${tip(`${L.n_1dia} repasos`)}><b>${pct(L.retencion_1dia)}</b><span>recuerdas a 1-2 días</span></div>
         <div class="stat"><b>${L.pulso_30.length}</b><span>pulsos en 30 días</span></div></div>
       ${L.pulso_30.length ? `<div class="tarjeta"><div class="suave peq">Pulso diario: % recordado cada día</div>${barrasV(L.pulso_30, { etiqueta: (x) => new Date(x.fecha * 1000).getDate(), valor: (x) => x.valor, max: 1, cada: Math.ceil(L.pulso_30.length / 10), tipTxt: (x) => `${new Date(x.fecha * 1000).toLocaleDateString(LOC)} · ${pct(x.valor)}` })}</div>` : `<p class="suave peq">Haz el ⚡ Pulso diario en «Hoy» (1-2 min) para medir tu memoria de corto plazo.</p>`}
-      <h2>🏛️ Largo plazo</h2>
+      <h2>Largo plazo</h2>
       <div class="tarjeta"><div class="suave peq">% que recuerdas según hace cuánto aprendiste algo (repasos con ≥1 día de separación).</div>
         ${barrasV(L.curva_edad, { etiqueta: (x) => x.edad, valor: (x) => x.retencion, max: 1, alto: 130, tipTxt: (x) => `Aprendido hace ${x.edad} · ${x.retencion == null ? "sin datos aún" : pct(x.retencion) + " recordado"} · ${x.n} repasos` })}
         <div class="fila peq suave" style="justify-content:space-around">${L.curva_edad.map((x) => `<span>${pct(x.retencion)}</span>`).join("")}</div>
         <p class="peq" style="margin-bottom:0">${L.recuerdo_mas_antiguo ? `🏆 Recuerdo verificado más antiguo: <b>${L.recuerdo_mas_antiguo.dias} días</b> («${esc(L.recuerdo_mas_antiguo.frente)}»).` : "Aún no hay recuerdos verificados a largo plazo."}
         ${L.n_chequeo_viejos ? ` · Temas de hace más de 1 mes en chequeos: <b>${pct(L.chequeo_temas_viejos)}</b> (${L.n_chequeo_viejos}).` : ""}</p></div>
-      <h2>📉 Tu curva del olvido</h2>
+      <h2>Tu curva del olvido</h2>
       <div class="tarjeta"><div class="suave peq">% que recuerdas según los días que pasan sin repasar (90 d). FSRS programa cada tarjeta en ~90 %.</div>
         ${barrasV(d.curva, { etiqueta: (x) => x.rango, valor: (x) => x.retencion, max: 1, alto: 140, tipTxt: (x) => `${x.rango} sin repasar · ${x.retencion == null ? "sin datos" : pct(x.retencion) + " recordado"} · ${x.n} repasos` })}
         <div class="fila peq suave" style="justify-content:space-around">${d.curva.map((x) => `<span>${pct(x.retencion)}</span>`).join("")}</div></div>
-      <h2>📅 Tu ritmo semana a semana</h2>
+      <h2>Tu ritmo semana a semana</h2>
       <div class="rejilla">
         <div class="tarjeta"><div class="suave peq">Minutos de estudio por semana</div>${barrasV(d.semanas, { etiqueta: (x) => x.etiqueta, valor: (x) => x.min, tipTxt: (x) => `Semana del ${x.etiqueta} · ${x.min} min · ${x.lecciones} lecciones · ${x.repasos} repasos` })}</div>
         <div class="tarjeta"><div class="suave peq">Retención en repasos por semana</div>${barrasV(d.semanas, { etiqueta: (x) => x.etiqueta, valor: (x) => x.retencion, max: 1, tipTxt: (x) => `Semana del ${x.etiqueta} · ${x.retencion == null ? "sin repasos" : pct(x.retencion) + " recordado de " + x.repasos}` })}</div></div>
     </section>
 
     <section data-tab-panel="habitos" hidden>
-      <h2>🕐 Cuándo estudias</h2>
+      <h2>Cuándo estudias</h2>
       <div class="tarjeta"><div class="suave peq">Minutos por hora del día · últimos 30 días</div>
         ${barrasV(d.por_hora, { etiqueta: (x) => x.h + "h", valor: (x) => x.min, cada: 3, tipTxt: (x) => `${x.h}:00-${x.h + 1}:00 · ${Math.round(x.min)} min · ${x.repasos} repasos${x.repasos ? " · " + pct(x.bien / x.repasos) + " recordado" : ""}` })}</div>
       <div class="rejilla" style="grid-template-columns:repeat(auto-fit,minmax(140px,1fr))">${d.franjas.map((f) => `<div class="stat"${tip(`${f.repasos} repasos en esta franja (90 d)`)}>
@@ -2821,7 +2780,7 @@ VISTAS.progreso = async () => {
         <div class="calor-sem">${d.calor.map((fila_, i) => `<span class="dia">${DIAS_C[i]}</span>${fila_.map((v, h) => `<i${tip(`${DIAS[i]} ${h}:00 · ${Math.round(v)} min`)} style="${v ? `background:color-mix(in srgb, var(--acento) ${Math.round(15 + (v / maxCalor) * 85)}%, var(--panel2))` : ""}"></i>`).join("")}`).join("")}
         <span></span>${Array.from({ length: 24 }, (_, h) => `<span class="hora">${h % 6 === 0 ? h : ""}</span>`).join("")}</div>
         <div class="leyenda-seq"><span>menos</span><i style="background:var(--panel2)"></i><i style="background:color-mix(in srgb, var(--acento) 40%, var(--panel2))"></i><i style="background:color-mix(in srgb, var(--acento) 70%, var(--panel2))"></i><i style="background:var(--acento)"></i><span>más</span></div></div>
-      <h2>🧠 Cómo estudias</h2>
+      <h2>Cómo estudias</h2>
       <div class="tarjeta"><div class="suave peq">Minutos por método · últimos 30 días</div>
         ${d.metodos.length ? barrasH(d.metodos, { valor: (x) => x.min, nombre: (x) => x.nombre, texto: (x) => `${x.min} min · ${x.usos} veces` }) : `<p class="suave">Aún sin datos.</p>`}</div>
       ${htmlLectura(d.lectura)}
@@ -2844,19 +2803,19 @@ VISTAS.progreso = async () => {
     </section>
 
     <section data-tab-panel="memoria" hidden>
-      <h2>🧩 Estado de tu memoria ahora</h2>
+      <h2>Estado de tu memoria ahora</h2>
       <div class="tarjeta"><div class="suave peq">${totMem} tarjetas según su probabilidad de recordarlas hoy</div>
         <div class="apilada">${MEM.filter(([k]) => d.memoria[k]).map(([k, n, c]) => `<i style="flex:${d.memoria[k]};background:${c}"${tip(`${n}: ${d.memoria[k]}`)}></i>`).join("") || `<i style="flex:1;background:var(--panel2)"></i>`}</div>
         <div class="leyenda">${MEM.map(([k, n, c]) => `<span><i style="background:${c}"></i>${n} <b>${d.memoria[k]}</b></span>`).join("")}</div>
         ${d.olvidando.length ? `<p style="margin-bottom:.2rem"><b>Temas que se te están olvidando</b></p>
           <ul class="temas">${d.olvidando.map((t) => `<li data-tema="${t.id}"><span class="punto" style="border-color:var(--medio)"></span><span style="flex:1">${esc(t.t)} <span class="suave peq">· ${esc(t.area)}</span></span><span class="etq ${t.r < 0.6 ? "mal" : "medio"}">${pct(t.r)}</span></li>`).join("")}</ul>
-          <button class="btn pri" style="margin-top:.6rem" onclick="ir('repasar')">🔁 Repasar ahora</button>` : ""}
+          <button class="btn pri" style="margin-top:.6rem" onclick="ir('repasar')">Repasar ahora</button>` : ""}
         ${d.areas_memoria.length ? `<p><b>Memoria por área</b></p>${barrasH(d.areas_memoria, { valor: (x) => x.r, max: 1, nombre: (x) => x.nombre, texto: (x) => `${pct(x.r)} · ${x.n} tarjetas` })}` : ""}</div>
-      <h2>⏳ Tiempo por área (30 días)</h2>
+      <h2>Tiempo por área (30 días)</h2>
       <div class="tarjeta">${d.minutos_area.length ? barrasH(d.minutos_area, { valor: (x) => x.min, nombre: (x) => x.nombre, texto: (x) => `${x.min} min` }) : `<p class="suave">Aún sin datos.</p>`}</div>
-      <h2>🗂️ Constancia (26 semanas)</h2>${calorAnual(p)}
-      ${p.debiles.length ? `<h2>⚠️ Más fallos en repasos (30 d)</h2><div class="tarjeta"><ul class="temas">${p.debiles.map((x) => `<li data-tema="${x.tema}"><span class="punto"></span><span style="flex:1">${esc(x.t)}</span><span class="etq mal">${x.fallos} fallos</span></li>`).join("")}</ul></div>` : ""}
-      <h2>🎓 Dominio por área</h2>${Object.entries(grupos).map(([g, as]) => `<div class="nivel-tit">${esc(g)}</div><div class="tarjeta">${as.map((a) => `
+      <h2>Constancia (26 semanas)</h2>${calorAnual(p)}
+      ${p.debiles.length ? `<h2>Más fallos en repasos (30 d)</h2><div class="tarjeta"><ul class="temas">${p.debiles.map((x) => `<li data-tema="${x.tema}"><span class="punto"></span><span style="flex:1">${esc(x.t)}</span><span class="etq mal">${x.fallos} fallos</span></li>`).join("")}</ul></div>` : ""}
+      <h2>Dominio por área</h2>${Object.entries(grupos).map(([g, as]) => `<div class="nivel-tit">${esc(g)}</div><div class="tarjeta">${as.map((a) => `
         <div style="margin:.5rem 0;cursor:pointer" onclick="ir('ruta/${a.id}')"><div class="fila entre peq"><span>${esc(a.icono)} ${esc(a.nombre)}</span><span class="suave">${a.dominados}/${a.temas}</span></div>
         <div class="barra-prog"><i style="width:${a.dominio * 100}%"></i></div></div>`).join("")}</div>`).join("")}
     </section>`;
@@ -2891,7 +2850,7 @@ VISTAS.chequeo = async ([id]) => {
   if (!id && ch.abierto) return ir("chequeo/" + ch.abierto);
   if (!id) {
     const s = ch.semana;
-    vista.innerHTML = `<h1>🧪 Chequeo semanal</h1>
+    vista.innerHTML = `<h1>Chequeo semanal</h1>
       <p class="suave">Cada <b>${DIAS[ch.dia]}</b> la IA prepara un examen corto con lo que estudiaste esta semana y lo más antiguo que no has tocado, más las tarjetas que más riesgo tienen de olvidarse.
       Lo que falles deja de contar como dominado y vuelve a tu repaso. Lo que aciertes queda reforzado.</p>
       <div class="tarjeta"><b>Esta semana</b><div class="stats" style="margin-bottom:.3rem">
@@ -2919,7 +2878,7 @@ VISTAS.chequeo = async ([id]) => {
   if (c.error) throw new Error(c.error);
   if (c.resultado) return resultadoChequeo(c);
   const resp = {}, tresp = {};
-  vista.innerHTML = `<button class="btn fantasma peq" onclick="ir('chequeo')">← Chequeos</button><h1>🧪 Chequeo · semana ${esc(c.semana)}</h1>
+  vista.innerHTML = `<button class="btn fantasma peq" onclick="ir('chequeo')">← Chequeos</button><h1>Chequeo · semana ${esc(c.semana)}</h1>
     <p class="suave">Sin mirar nada. No pasa nada por fallar: el objetivo es descubrir qué se olvidó para recuperarlo.</p>
     ${c.preguntas.length ? `<h2>1. ¿Lo sigues entendiendo?</h2><div id="chPreg"></div>` : ""}
     ${c.tarjetas.length ? `<h2>2. ¿Lo recuerdas?</h2><p class="suave peq">Piensa la respuesta antes de destaparla y sé honesto.</p><div id="chTarj"></div>` : ""}
@@ -2961,7 +2920,7 @@ function resultadoChequeo(c) {
   const r = c.resultado; const s = r.semana;
   const olv = r.temas.filter((x) => !x.ok), ret = r.temas.filter((x) => x.ok);
   const tOlv = r.tarjetas.filter((x) => !x.ok), tRet = r.tarjetas.filter((x) => x.ok);
-  vista.innerHTML = `<button class="btn fantasma peq" onclick="ir('chequeo')">← Chequeos</button><h1>🧪 Resultado · semana ${esc(c.semana)}</h1>
+  vista.innerHTML = `<button class="btn fantasma peq" onclick="ir('chequeo')">← Chequeos</button><h1>Resultado · semana ${esc(c.semana)}</h1>
     <div class="stats"><div class="stat"><b>${pct(r.puntaje)}</b><span>recordado</span></div>
       <div class="stat"><b>${ret.length + tRet.length}</b><span>✓ sigue en tu memoria</span></div>
       <div class="stat"><b>${olv.length + tOlv.length}</b><span>✗ olvidado</span></div>
@@ -2969,14 +2928,14 @@ function resultadoChequeo(c) {
     ${olv.length || tOlv.length ? `<div class="tarjeta" style="border-color:var(--mal)"><b>✗ Olvidado</b> <span class="suave peq">— ya volvió a tu repaso; los temas dejaron de contar como dominados.</span>
       <ul class="temas">${olv.map((x) => `<li data-tema="${x.id}"><span class="punto"></span><span style="flex:1">${esc(x.t)}</span><span class="btn peq">Repasar lección</span></li>`).join("")}
       ${tOlv.map((x) => `<li style="cursor:default"><span class="punto"></span><span class="peq">${esc(x.frente.slice(0, 120))}</span></li>`).join("")}</ul>
-      <button class="btn pri" style="margin-top:.6rem" onclick="ir('repasar')">🔁 Recuperarlo ahora</button></div>` : `<div class="tarjeta">🎉 No olvidaste nada de lo evaluado.</div>`}
+      <button class="btn pri" style="margin-top:.6rem" onclick="ir('repasar')">Recuperarlo ahora</button></div>` : `<div class="tarjeta">🎉 No olvidaste nada de lo evaluado.</div>`}
     ${ret.length || tRet.length ? `<div class="tarjeta" style="border-color:var(--bien)"><b>✓ Lo recuerdas</b><ul class="temas">${ret.map((x) => `<li data-tema="${x.id}"><span class="punto dominado"></span>${esc(x.t)}</li>`).join("")}
       ${tRet.map((x) => `<li style="cursor:default"><span class="punto dominado"></span><span class="peq">${esc(x.frente.slice(0, 120))}</span></li>`).join("")}</ul></div>` : ""}
     <div class="tarjeta"><b>Lo que aprendiste esa semana</b>
       <p class="peq">${s.nuevos.length ? s.nuevos.map((t) => esc(t.t)).join(" · ") : "Ningún tema nuevo."}</p>
       <p class="peq suave">${s.tarjetas_nuevas} tarjetas nuevas · ${s.repasos} repasos · ${s.dominados.length} temas dominados</p></div>
-    ${c.informe ? `<div class="tarjeta"><b>🧑‍🏫 Informe de tu coach</b><div class="leccion" id="chInf"></div></div>` : ""}
-    <button class="btn" onclick="ir('progreso')">📈 Ver cómo aprendes</button>`;
+    ${c.informe ? `<div class="tarjeta"><b>Informe de tu coach</b><div class="leccion" id="chInf"></div></div>` : ""}
+    <button class="btn" onclick="ir('progreso')">Ver cómo aprendes</button>`;
   if (c.informe) pintarMd($("#chInf"), c.informe);
   $$("[data-tema]").forEach((li) => (li.onclick = () => ir("tema/" + li.dataset.tema)));
 }
@@ -3020,7 +2979,7 @@ function reporteGraficos(s) {
         ${sem.map((x) => `<tr><td>${fsem(x)}</td><td>${x.min}</td><td>${x.dias_activos}</td><td>${x.repasos}</td><td>${pct(x.retencion)}</td></tr>`).join("")}</table></details></div>`;
 }
 function reporteCalibracion(c) {
-  return `<h2>🎯 ¿Sabes lo que sabes?</h2><div class="tarjeta">${c.n ? `
+  return `<h2>¿Sabes lo que sabes?</h2><div class="tarjeta">${c.n ? `
     <div class="stats" style="margin-top:0"><div class="stat"><b>${acNum2(c.brier)}</b><span>Brier (0 = perfecto · 0,25 = azar)</span></div>
       <div class="stat"><b>${c.sobreconfianza > 0 ? "+" : ""}${Math.round(c.sobreconfianza * 100)} pts</b><span>${c.sobreconfianza > 0.02 ? "sobreconfianza" : c.sobreconfianza < -0.02 ? "subconfianza" : "bien calibrado"}</span></div>
       <div class="stat"><b>${c.n}</b><span>respuestas con confianza (90 d)</span></div></div>
@@ -3032,13 +2991,13 @@ VISTAS.reporte = async () => {
   const r = await api("reporte");
   const d = r.analitica, L = r.largo_plazo;
   vista.innerHTML = `<div class="fila entre no-imprimir"><button class="btn fantasma peq" onclick="ir('progreso')">← Cómo aprendes</button>
-      <div class="fila"><a class="btn peq" href="api/exportar">⬇️ Todos mis datos (ZIP)</a><a class="btn peq" href="api/reporte.md">⬇️ Reporte (.md)</a><button class="btn peq" onclick="window.print()">🖨️ Imprimir / PDF</button></div></div>
+      <div class="fila"><a class="btn peq" href="api/exportar">Todos mis datos (ZIP)</a><a class="btn peq" href="api/reporte.md">Reporte (.md)</a><button class="btn peq" onclick="window.print()">Imprimir / PDF</button></div></div>
     <header class="rp-portada"><div class="rp-sello">🎓 Academia · Reporte de desarrollo</div>
       <h1>${esc(r.perfil.nombre || r.usuario)}</h1>
       <p class="suave">${esc(r.perfil.situacion || "")}</p>
       <div class="rp-meta"><span>Generado el ${new Date(r.generado * 1000).toLocaleDateString(LOC, { day: "numeric", month: "long", year: "numeric" })}</span>
         <span>Ventana principal: últimos 30 días · tendencia: 12 semanas</span><span>Datos solo de tu equipo</span></div></header>
-    <h2>🧭 Resumen ejecutivo</h2>
+    <h2>Resumen ejecutivo</h2>
     <div class="rp-semaforos">${reporteSemaforos(r).map((x) => `<div class="rp-sem rp-${x.estado}"${tip(x.tip)}><span class="rp-ico" aria-hidden="true">${{ ok: "✔", atencion: "▲", riesgo: "✖", nd: "…" }[x.estado]}</span>
       <div><b>${esc(x.valor)}</b><span class="suave peq">${esc(x.nombre)}</span><span class="rp-et">${esc({ ok: "Bien", atencion: "Atención", riesgo: "Riesgo", nd: "Sin datos aún" }[x.estado])} · ${esc(x.lectura)}</span></div></div>`).join("")}</div>
     <div class="stats">
@@ -3046,26 +3005,26 @@ VISTAS.reporte = async () => {
       <div class="stat"><b>${pct(d.resultados.repaso)}</b><span>retención</span></div><div class="stat"><b>${pct(L.retencion_1dia)}</b><span>a 1-2 días</span></div>
       <div class="stat"><b>${L.recuerdo_mas_antiguo ? L.recuerdo_mas_antiguo.dias + " d" : "—"}</b><span>recuerdo más antiguo</span></div>
       <div class="stat"${tip("Dominado = quiz ≥ 80 % o marcado por ti. Explorado = lo que abriste o leíste (no prueba que lo domines).")}><b>${r.dominio.dominados}<small> / ${r.dominio.explorados}</small></b><span>dominados / explorados</span></div></div>
-    <h2>📈 Tendencia</h2>
+    <h2>Tendencia</h2>
     ${reporteGraficos(r.series)}
     ${reporteCalibracion(r.calibracion)}
-    <h2>🧑‍💼 Análisis de la IA</h2>
+    <h2>Análisis de la IA</h2>
     <div class="tarjeta">${r.informe_ia ? `${r.informe_ia.desactualizado ? `<div class="rp-aviso" role="status">⚠️ <b>Este análisis puede estar desactualizado:</b> ${esc(r.informe_ia.motivo)}. Lo que dice no tiene por qué coincidir con las cifras de arriba. Pulsa «Rehacer» para escribirlo con los datos de hoy.</div>` : ""}<div class="suave peq">Escrito el ${new Date(r.informe_ia.fecha * 1000).toLocaleString(LOC)} (hace ${r.informe_ia.dias} d)</div><div class="leccion" id="repIA"></div>` : `<p class="suave">Aún no hay análisis escrito.</p>`}
       <div class="fila no-imprimir"><button class="btn peq" id="repGen">${r.informe_ia ? "Rehacer" : "Escribir"} análisis con IA (3-5 min)</button><span id="repEstado" class="suave peq">${r.trabajo ? esc(textoEstado(r.trabajo)) : ""}</span></div></div>
-    <h2>🚩 Necesidades</h2><div class="tarjeta">${r.necesidades.length ? `<ul class="consejos">${r.necesidades.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : "<p>Nada urgente.</p>"}</div>
-    <h2>✅ Recomendaciones</h2><div class="tarjeta"><ul class="consejos">${[...d.consejos.map((c) => md(c).replace(/^<p>|<\/p>\s*$/g, "")), ...r.plan.ajustes.map(esc)].map((c) => `<li>${c}</li>`).join("")}</ul></div>
-    <h2>📈 Desarrollo por área</h2><div class="tarjeta">${barrasH(r.areas, { valor: (x) => x.dominio, max: 1, nombre: (x) => x.nombre, texto: (x) => `${pct(x.dominio)} · ${x.dominados}/${x.temas} temas` })}</div>
-    <h2>⏱️ Corto y 🏛️ largo plazo</h2><div class="tarjeta"><table class="tabla"><tr><th>Medida</th><th>Valor</th></tr>
+    <h2>Necesidades</h2><div class="tarjeta">${r.necesidades.length ? `<ul class="consejos">${r.necesidades.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : "<p>Nada urgente.</p>"}</div>
+    <h2>Recomendaciones</h2><div class="tarjeta"><ul class="consejos">${[...d.consejos.map((c) => md(c).replace(/^<p>|<\/p>\s*$/g, "")), ...r.plan.ajustes.map(esc)].map((c) => `<li>${c}</li>`).join("")}</ul></div>
+    <h2>Desarrollo por área</h2><div class="tarjeta">${barrasH(r.areas, { valor: (x) => x.dominio, max: 1, nombre: (x) => x.nombre, texto: (x) => `${pct(x.dominio)} · ${x.dominados}/${x.temas} temas` })}</div>
+    <h2>Corto y 🏛️ largo plazo</h2><div class="tarjeta"><table class="tabla"><tr><th>Medida</th><th>Valor</th></tr>
       <tr><td>Pulso diario (30 d)</td><td>${pct(L.pulso_media)}</td></tr><tr><td>Recuerdo a 1-2 días</td><td>${pct(L.retencion_1dia)} (${L.n_1dia})</td></tr>
       ${L.curva_edad.map((c) => `<tr><td>Aprendido hace ${c.edad}</td><td>${pct(c.retencion)} (${c.n})</td></tr>`).join("")}
       <tr><td>Temas de +1 mes en chequeos</td><td>${pct(L.chequeo_temas_viejos)} (${L.n_chequeo_viejos})</td></tr></table></div>
-    <h2>🧠 Cómo aprendes</h2><div class="tarjeta">${d.metodos.length ? barrasH(d.metodos, { valor: (x) => x.min, nombre: (x) => x.nombre, texto: (x) => `${x.min} min · ${x.usos} veces` }) : "<p class='suave'>Sin datos aún.</p>"}
+    <h2>Cómo aprendes</h2><div class="tarjeta">${d.metodos.length ? barrasH(d.metodos, { valor: (x) => x.min, nombre: (x) => x.nombre, texto: (x) => `${x.min} min · ${x.usos} veces` }) : "<p class='suave'>Sin datos aún.</p>"}
       <table class="tabla" style="margin-top:.6rem"><tr><th>Franja</th><th>Recuerdas</th><th>Minutos (30 d)</th></tr>${d.franjas.map((f) => `<tr><td>${f.franja}</td><td>${pct(f.retencion)} (${f.repasos})</td><td>${f.min}</td></tr>`).join("")}</table>
       <p class="peq">Sesión típica: ${d.sesiones.mediana} min · ${d.sesiones.por_semana} por semana · empiezas hacia las ${d.sesiones.hora_tipica ?? "—"}:00</p></div>
     ${htmlLectura(d.lectura)}
-    <h2>🔄 Cambios en tu forma de aprender</h2><div class="tarjeta">${r.cambios.notas.length ? `<ul class="consejos">${r.cambios.notas.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : `<p class="suave">Aún no hay suficientes semanas para comparar.</p>`}</div>
-    <h2>🧪 Chequeos semanales</h2><div class="tarjeta">${r.chequeos.filter((c) => c.completado).map((c) => `<div class="fila entre peq"><span>Semana ${esc(c.semana)}</span><span>${pct(c.puntaje)} · ${c.retenidos} ✓ · ${c.olvidados} ✗</span></div>`).join("") || "<p class='suave'>Aún no hay chequeos completados.</p>"}</div>
-    <h2>🗄️ Qué datos se guardan y cómo se usan</h2>
+    <h2>Cambios en tu forma de aprender</h2><div class="tarjeta">${r.cambios.notas.length ? `<ul class="consejos">${r.cambios.notas.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : `<p class="suave">Aún no hay suficientes semanas para comparar.</p>`}</div>
+    <h2>Chequeos semanales</h2><div class="tarjeta">${r.chequeos.filter((c) => c.completado).map((c) => `<div class="fila entre peq"><span>Semana ${esc(c.semana)}</span><span>${pct(c.puntaje)} · ${c.retenidos} ✓ · ${c.olvidados} ✗</span></div>`).join("") || "<p class='suave'>Aún no hay chequeos completados.</p>"}</div>
+    <h2>Qué datos se guardan y cómo se usan</h2>
     <p class="suave peq">Todo vive solo en tu PC (carpeta <code>datos/</code>). Tus datos no se envían fuera: la IA es la tuya. Cada cuenta de Tailscale ve solo sus datos.</p>
     <div class="tarjeta" style="overflow-x:auto"><table class="tabla"><tr><th>Dato</th><th>Qué es</th><th>Para qué se usa</th><th>Registros</th></tr>
       ${r.diccionario.map((x) => `<tr><td><b>${esc(x.tabla)}</b></td><td>${esc(x.que)}</td><td>${esc(x.uso)}</td><td>${x.filas ?? "—"}</td></tr>`).join("")}</table></div>`;
@@ -3088,20 +3047,20 @@ VISTAS.ajustes = async () => {
   const gruposArea = [...new Set(todasAreas.map((a) => a.grupo))];
   const af = E.ajFiltro || (E.ajFiltro = { q: "", grupo: "", ver: "ambas" });
 
-  vista.innerHTML = `<div class="fila entre"><h1 style="margin:0">⚙️ Ajustes</h1>
-      <button class="btn pri peq" id="guardarTop">💾 Guardar cambios</button></div>
+  vista.innerHTML = `<div class="fila entre"><h1 style="margin:0">Ajustes</h1>
+      <button class="btn pri peq" id="guardarTop">Guardar cambios</button></div>
     <div class="subnav">
-      <button data-tab="areas">📚 Áreas (activas / inactivas)</button>
-      <button data-tab="perfil">👤 Perfil y estudio</button>
-      <button data-tab="noticias">🌍 Noticias</button>
-      <button data-tab="apariencia">🎨 Apariencia</button>
-      <button data-tab="sistema">🛠️ Sistema</button>
+      <button data-tab="areas">Áreas (activas / inactivas)</button>
+      <button data-tab="perfil">Perfil y estudio</button>
+      <button data-tab="noticias">Noticias</button>
+      <button data-tab="apariencia">Apariencia</button>
+      <button data-tab="sistema">Sistema</button>
     </div>
 
     <section data-tab-panel="areas">
       <div class="tarjeta">
         <b>Activas frente a Inactivas</b>
-        <p class="suave peq" style="margin:.25rem 0 .6rem"><b>1–3</b> = activa (aparece en <b>🗺️ Tu ruta</b> y en el plan diario). <b>0</b> = inactiva (queda oculta de Tu ruta). En idiomas, 1–2 activas rinde más que muchas a la vez.</p>
+        <p class="suave peq" style="margin:.25rem 0 .6rem"><b>1–3</b> = activa (aparece en <b>Tu ruta</b> y en el plan diario). <b>0</b> = inactiva (queda oculta de Tu ruta). En idiomas, 1–2 activas rinde más que muchas a la vez.</p>
         <div class="barra-filtros" style="margin-bottom:.6rem">
           <input type="search" id="ajQ" placeholder="🔍 Buscar área…" value="${esc(af.q)}">
           <select id="ajGrupo" aria-label="Filtrar por grupo"><option value="">Todos los grupos</option>
@@ -3113,7 +3072,7 @@ VISTAS.ajustes = async () => {
           </div>
         </div>
         <div id="areasBox"></div>
-        <div class="fila" style="margin-top:.8rem"><button class="btn pri" id="guardarAreas">💾 Guardar áreas y actualizar Tu ruta</button></div>
+        <div class="fila" style="margin-top:.8rem"><button class="btn pri" id="guardarAreas">Guardar áreas y actualizar Tu ruta</button></div>
       </div>
     </section>
 
@@ -3126,76 +3085,98 @@ VISTAS.ajustes = async () => {
         <label>Situación actual</label><textarea id="pSit">${esc(p.situacion)}</textarea>
         <label>Metas</label><textarea id="pMetas">${esc(p.metas)}</textarea>
         <label>Cómo te gusta aprender</label><input type="text" id="pEstilo" value="${esc(p.estilo)}">
+        <div class="rejilla" style="margin-top:.6rem">
+          <div><label>Idioma nativo</label><select id="pIdiomaNat">${(yo.idiomas_catalogo || []).map((x) => `<option value="${esc(x.codigo)}" ${(p.idioma_nativo || "es") === x.codigo ? "selected" : ""}>${esc(x.nombre)} (${esc(x.codigo)})</option>`).join("")}</select></div>
+          <div><label>Otros idiomas que sabes (para libros, lecturas e investigación)</label><div id="pIdiomasSabe" class="chips" style="padding:0"></div>
+            <div class="fila" style="margin-top:.35rem"><input type="text" id="pIdiomaExtra" placeholder="Otro código ISO (p. ej. nl, ar)" maxlength="12" style="flex:1"><button type="button" class="btn peq" id="pIdiomaAdd">Agregar</button></div></div>
+        </div>
+        <p class="suave peq" style="margin:.25rem 0 .4rem">La interfaz está en español; la IA y el buscador de lecturas adaptan explicaciones, libros y fuentes a tu idioma nativo y a los idiomas que marcas aquí.</p>
         <div class="rejilla" style="margin-top:.4rem">
           <div><label>Lecciones nuevas por día</label><input type="number" id="pNuevos" min="1" max="8" value="${p.nuevos_dia}"></div>
           <div><label>Tarjetas nuevas por día</label><input type="number" id="pTarj" min="5" max="100" value="${p.tarjetas_nuevas_dia}"></div>
           <div><label>Meta de minutos por día</label><input type="number" id="pMin" min="10" max="600" value="${p.minutos_dia}"></div></div>
         <label class="fila" style="font-weight:500"><input type="checkbox" id="pLapiz" ${p.solo_lapiz ? "checked" : ""} style="width:auto;min-height:0"> Cuaderno: dibujar solo con el lápiz (el dedo desplaza la página)</label>
         <label class="fila" style="font-weight:500"><input type="checkbox" id="pDiaMax" ${p.dia_maxima ? "checked" : ""} style="width:auto;min-height:0"> 🔬 Dejar TODAS las lecciones del día listas a máxima profundidad en la actualización diaria</label>
-        <div class="rejilla" style="margin-top:.4rem"><div><label>🧭 Cómo leer las lecciones</label><select id="pModoLect">
+        <div class="rejilla" style="margin-top:.4rem"><div><label>Cómo leer las lecciones</label><select id="pModoLect">
           <option value="auto" ${!p.modo_lectura || p.modo_lectura === "auto" ? "selected" : ""}>Automático: completa (paso a paso si no las terminas)</option>
-          <option value="rapida" ${p.modo_lectura === "rapida" ? "selected" : ""}>🗺️ Empezar por la vista previa (10-15 min) y luego la completa</option>
-          <option value="esencial" ${p.modo_lectura === "esencial" ? "selected" : ""}>📗 Esencial: lo central, lo opcional plegado</option>
-          <option value="completo" ${p.modo_lectura === "completo" ? "selected" : ""}>📚 Completo: todo abierto</option></select></div></div>
-        <div class="rejilla"><div><label>👣 Paso a paso (una parte a la vez, con «¿lo entendiste?»)</label><select id="pPaso">
+          <option value="rapida" ${p.modo_lectura === "rapida" ? "selected" : ""}>Empezar por la vista previa (10-15 min) y luego la completa</option>
+          <option value="esencial" ${p.modo_lectura === "esencial" ? "selected" : ""}>Esencial: lo central, lo opcional plegado</option>
+          <option value="completo" ${p.modo_lectura === "completo" ? "selected" : ""}>Completo: todo abierto</option></select></div></div>
+        <div class="rejilla"><div><label>Paso a paso (una parte a la vez, con «¿lo entendiste?»)</label><select id="pPaso">
           <option value="" ${p.paso_a_paso == null ? "selected" : ""}>Automático (si no terminas las lecciones)</option>
           <option value="si" ${p.paso_a_paso === true ? "selected" : ""}>Siempre</option>
           <option value="no" ${p.paso_a_paso === false ? "selected" : ""}>Nunca</option></select></div></div>
         <label class="fila" style="font-weight:500"><input type="checkbox" id="pDiag" ${p.diagnostico_previo !== false ? "checked" : ""} style="width:auto;min-height:0"> ⚡ Ofrecer diagnóstico de 4 preguntas antes de leer</label></div>
-      <div class="tarjeta" style="cursor:pointer" onclick="ir('conexiones')"><b>🔔 Modo corto, avisos y ☁️ API de IA</b> <span class="etq">opcional</span>
+      <div class="tarjeta" style="cursor:pointer" onclick="ir('conexiones')"><b>Modo corto, avisos y ☁️ API de IA</b> <span class="etq">opcional</span>
         <p class="suave peq" style="margin:.3rem 0 0">Estudiar 10 minutos al día, recordatorio en el celular o API de IA. Toca para configurarlo →</p></div>
       <button class="btn pri" id="guardar" style="width:100%">Guardar perfil</button>
     </section>
 
     <section data-tab-panel="noticias" hidden>
-      <div class="tarjeta"><b>🌍 Noticias por región</b><p class="suave peq">De dónde quieres tus noticias. 0 = no la quiero · 1 = poco · 2 = normal · 3 = primero.</p>
+      <div class="tarjeta"><b>Noticias por región</b><p class="suave peq">De dónde quieres tus noticias. 0 = no la quiero · 1 = poco · 2 = normal · 3 = primero.</p>
         <div id="regPrio"><span class="cargando"></span></div>
-        <button class="btn pri" id="guardarNot" style="margin-top:.8rem">💾 Guardar prioridades de noticias</button></div>
+        <button class="btn pri" id="guardarNot" style="margin-top:.8rem">Guardar prioridades de noticias</button></div>
+      <div id="vocesAjustes"></div>
     </section>
 
     <section data-tab-panel="apariencia" hidden>
-      <div class="tarjeta"><b>🎨 Apariencia</b> <span class="suave peq">(se guarda en este navegador)</span>
+      <div class="tarjeta"><b>Apariencia</b> <span class="suave peq">(se guarda en este navegador)</span>
         <label>Modo</label><div class="chips">${["auto", "light", "dark"].map((t) => `<button class="chip ${(leerLS("tema") || "auto") === t ? "activo" : ""}" data-tema-visual="${t}">${{ auto: "Automático", light: "Claro", dark: "Oscuro" }[t]}</button>`).join("")}</div>
-        <label>Paleta</label><div class="chips" id="paletas"><span class="cargando"></span></div>
-        <label>Color de acento propio</label><div class="fila"><input type="color" id="acento" value="${esc(leerLS("acento") || "#4f6df5")}" style="width:4rem;min-height:2.4rem;padding:.1rem">
+        <label>Paleta</label><div class="paletas" id="paletas"><span class="cargando"></span></div>
+        <label>Color de acento propio</label><div class="fila"><input type="color" id="acento" value="${esc(leerLS("acento") || "#0a5c74")}" style="width:4rem;min-height:2.4rem;padding:.1rem">
           <button class="btn peq" id="acentoQuitar">Usar el de la paleta</button></div>
         <label>Tamaño de letra</label><div class="chips">${[[0.9, "Pequeña"], [1, "Normal"], [1.15, "Grande"], [1.3, "Muy grande"]].map(([v, n]) => `<button class="chip ${(+leerLS("escala") || 1) === v ? "activo" : ""}" data-escala="${v}">${n}</button>`).join("")}</div></div>
     </section>
 
     <section data-tab-panel="sistema" hidden>
-      <div class="tarjeta"><b>📄 Tus datos</b><p class="suave peq">Descarga todo lo que la Academia guarda de ti y tu reporte.</p>
-        <div class="fila"><button class="btn peq" onclick="ir('reporte')">Ver reporte</button><a class="btn peq" href="api/exportar">⬇️ Descargar mis datos (ZIP)</a></div></div>
-      ${cfg.editable ? `<div class="tarjeta" id="autoCfg"><b>🪄 Configuración automática</b>
+      <div id="vincularCaja"></div>
+      <div class="tarjeta"><b>Tus datos</b><p class="suave peq">Descarga todo lo que la Academia guarda de ti y tu reporte.</p>
+        <div class="fila"><button class="btn peq" onclick="ir('reporte')">Ver reporte</button><a class="btn peq" href="api/exportar">Descargar mis datos (ZIP)</a></div></div>
+      ${cfg.editable ? `<div class="tarjeta" id="autoCfg"><b>Configuración automática</b>
         <p class="suave peq">Revisa qué tiene este PC y te propone la mejor configuración (se borra solo en 24 h).</p>
         <div id="autoCuerpo"><span class="cargando"></span></div></div>
-      <div class="tarjeta"><b>🤖 Dónde se procesa la IA</b>
+      <div class="tarjeta"><b>Dónde se procesa la IA</b>
         <div class="modo-actual"><span class="etq ${cfg.modo === "remoto" ? "medio" : "bien"}">${cfg.modo === "remoto" ? "🌐 Remoto" : "💻 Local"}</span>
           <span class="peq">${cfg.modo === "remoto" ? "Tus datos se guardan en este PC; la IA y el buscador son de otro PC del tailnet." : "Tus datos y la IA están en este mismo PC."}</span></div>
         <table class="tabla peq" style="margin-top:.5rem"><tr><td>Servidor de IA</td><td><code>${esc(cfg.ia_url)}</code></td></tr>
           <tr><td>Modelo</td><td><code>${esc(cfg.modelo)}</code>${cfg.modelo_ligero ? ` · ligero <code>${esc(cfg.modelo_ligero)}</code>` : ""}</td></tr>
           <tr><td>Buscador web</td><td>${cfg.searx_url ? `<code>${esc(cfg.searx_url)}</code>` : "sin búsqueda web"}</td></tr>
           <tr><td>Monitor de GPU (aigate)</td><td>${cfg.aigate_url ? `<code>${esc(cfg.aigate_url)}</code>` : "—"}</td></tr>
-          <tr><td>Tareas a la vez</td><td>${(cfg.trabajos_paralelos ?? 1) === 0 ? "0 en este equipo (en pausa)" : `${cfg.trabajos_paralelos ?? 1} en este equipo (${(cfg.fondo_a_la_vez ?? 1) || "todas"} de fondo)`}${cfg.trabajos_nube ? ` + ${cfg.trabajos_nube} en la API de la nube` : ""}</td></tr>
+          <tr><td>Tareas a la vez</td><td>${cfg.colas_separadas ? `🐇 ${cfg.cola_rapida ?? 1} en la cola rápida + 🐢 ${cfg.cola_larga ?? 1} en la larga` : (cfg.trabajos_paralelos ?? 1) === 0 ? "0 en este equipo (en pausa)" : `${cfg.trabajos_paralelos ?? 1} en este equipo (${(cfg.fondo_a_la_vez ?? 1) || "todas"} de fondo)`}${cfg.trabajos_nube ? ` + ${cfg.trabajos_nube} en la API de la nube` : ""}</td></tr>
           <tr><td>Lecciones por adelantado / persona</td><td>${cfg.lecciones_adelantadas ?? 2}</td></tr>
           <tr><td>Noticias a fondo por persona/día</td><td>${cfg.noticias_a_fondo_por_persona || 8}</td></tr>
           <tr><td>Se prepara solo para</td><td>quien usó la Academia en las últimas 48 h</td></tr>
           <tr><td>Si otra app usa la IA</td><td>${cfg.permitir_interrumpir === true ? "me pregunta si interrumpir" : "espera en la cola (nunca interrumpe)"}</td></tr>
           <tr><td>Datos</td><td><code>${esc(cfg.datos)}</code></td></tr></table>
         <p class="peq suave">Cargados ahora en ese servidor: ${esc(ia.cargados.join(", ") || "ninguno")}.</p>
-        <details id="cfgIA"><summary class="btn peq" style="display:inline-flex">⚙️ Cambiar</summary>
+        <details id="cfgIA"><summary class="btn peq" style="display:inline-flex">Cambiar</summary>
           <p class="peq" style="margin-top:.8rem"><b>1. Elige un modo</b> (rellena todo; luego puedes ajustar):</p>
           <div class="presets">${Object.entries(cfg.presets).map(([k, p]) => `<button class="preset" data-preset="${k}">${p.modo === "remoto" ? "🌐" : "💻"} ${esc(p.nombre_preset)}</button>`).join("")}</div>
-          <div class="fila" style="margin:.5rem 0"><button class="btn peq" id="cDetectar">🔍 Detectar servidores de IA</button><span id="cDet" class="suave peq"></span></div>
+          <div class="fila" style="margin:.5rem 0"><button class="btn peq" id="cDetectar">Detectar servidores de IA</button><span id="cDet" class="suave peq"></span></div>
           <p class="peq"><b>2. Revisa los datos</b></p>
           <label>Servidor de IA (compatible con OpenAI)</label><input type="text" id="cIa" value="${esc(cfg.ia_url)}">
           <label>Modelo principal</label><input type="text" id="cMod" value="${esc(cfg.modelo)}" list="cModelos"><datalist id="cModelos"></datalist>
           <label>Modelo ligero (opcional)</label><input type="text" id="cLig" value="${esc(cfg.modelo_ligero || "")}" list="cModelos">
           <label>Buscador SearXNG (vacío = sin búsqueda web)</label><input type="text" id="cSx" value="${esc(cfg.searx_url || "")}">
           <label>Monitor de GPU tipo aigate (opcional)</label><input type="text" id="cAg" value="${esc(cfg.aigate_url || "")}">
+          <label>Cómo se reparte el trabajo en este equipo</label>
+          <select id="cColas"><option value="">Una sola cola, en orden</option><option value="1" ${cfg.colas_separadas ? "selected" : ""}>Dos colas: una rápida y una larga</option></select>
+          <div id="cDosColas" ${cfg.colas_separadas ? "" : "hidden"}>
+            <label>Cola rápida: tareas a la vez</label>
+            <input type="number" id="cRap" min="0" max="8" value="${cfg.cola_rapida ?? 1}" style="width:6rem">
+            <label>Cola larga: tareas a la vez</label>
+            <input type="number" id="cLar" min="0" max="8" value="${cfg.cola_larga ?? 1}" style="width:6rem">
+            <label>Una tarea es rápida si suele tardar hasta (minutos)</label>
+            <input type="number" id="cRapMin" min="1" max="240" value="${cfg.cola_rapida_min ?? 10}" style="width:6rem">
+            <label class="fila" style="font-weight:500"><input type="checkbox" id="cAyu" ${cfg.colas_ayudan !== false ? "checked" : ""} style="width:auto;min-height:0"> Si una cola se queda sin tareas de las suyas, ayuda a la otra</label>
+            <p class="suave peq">La suma (máximo 8) debe coincidir con las tareas a la vez que admite tu servidor de IA (<code>--parallel</code>). Con 0 en las dos, la cola queda en pausa. Lo que pides en pantalla siempre va primero.</p>
+          </div>
+          <div id="cUnaCola" ${cfg.colas_separadas ? "hidden" : ""}>
           <label>Tareas de IA a la vez en este equipo (0 = pausa la cola)</label>
-          <input type="number" id="cPar" min="0" max="4" value="${cfg.trabajos_paralelos ?? 1}" style="width:6rem">
+          <input type="number" id="cPar" min="0" max="8" value="${cfg.trabajos_paralelos ?? 1}" style="width:6rem">
           <label>De esas, cuántas de fondo a la vez (0 = sin límite)</label>
-          <input type="number" id="cFondo" min="0" max="4" value="${cfg.fondo_a_la_vez ?? 1}" style="width:6rem">
+          <input type="number" id="cFondo" min="0" max="8" value="${cfg.fondo_a_la_vez ?? 1}" style="width:6rem">
+          </div>
           <label>Tareas a la vez en la API de la nube</label>
           <input type="number" id="cNube" min="0" max="6" value="${cfg.trabajos_nube || 0}" style="width:6rem">
           <label>Lecciones preparadas por adelantado por persona</label>
@@ -3203,13 +3184,25 @@ VISTAS.ajustes = async () => {
           <label>Noticias a máxima profundidad por persona y día</label>
           <input type="number" id="cNot" min="1" max="60" value="${cfg.noticias_a_fondo_por_persona || 8}" style="width:6rem">
           <label class="fila" style="font-weight:500"><input type="checkbox" id="cInt" ${cfg.permitir_interrumpir === true ? "checked" : ""} style="width:auto;min-height:0"> Preguntarme si quiero interrumpir otra app que esté usando la IA</label>
+          <details style="margin:.6rem 0"><summary class="peq"><b>Control de calidad automático (QA)</b></summary>
+            <div style="margin-top:.4rem">
+              <label class="fila" style="font-weight:500"><input type="checkbox" id="cQaReg" ${cfg.qa_reglas !== false ? "checked" : ""} style="width:auto;min-height:0"> Revisión automática sin IA (pistas largas, cuentas, fugas, esquema)</label>
+              <label>QA con la IA del equipo (0 = apagado, 1 = verifica claves y examinador ciego; gasta GPU)</label>
+              <input type="number" id="cQaLoc" min="0" max="1" value="${cfg.qa_local || 0}" style="width:6rem">
+              <label>QA externo en paralelo (0 = apagado, 1-4; usa tokens externos)</label>
+              <div class="fila">
+                <input type="number" id="cQaExt" min="0" max="4" value="${cfg.qa_externo || 0}" style="width:6rem">
+                <select id="cQaCmd" style="width:auto"><option value="claude" ${cfg.qa_externo_cmd !== "agy" ? "selected" : ""}>claude</option><option value="agy" ${cfg.qa_externo_cmd === "agy" ? "selected" : ""}>agy</option></select>
+              </div>
+            </div>
+          </details>
           <p class="peq"><b>3. Prueba y guarda</b> (aplica al instante, sin reiniciar)</p>
-          <div class="fila"><button class="btn" id="cProbar">🔌 Probar conexión</button><button class="btn pri" id="cGuardar">💾 Guardar</button><span id="cEstado" class="suave peq"></span></div></details></div>
-      <div class="tarjeta" id="instalacion"><b>🧩 Esta instalación</b><div id="verInfo" class="peq suave"><span class="cargando"></span></div></div>
-      <div class="tarjeta" id="regAdmin"><b>🗺️ Regiones y fuentes de noticias</b>
+          <div class="fila"><button class="btn" id="cProbar">Probar conexión</button><button class="btn pri" id="cGuardar">Guardar</button><span id="cEstado" class="suave peq"></span></div></details></div>
+      <div class="tarjeta" id="instalacion"><b>Esta instalación</b><div id="verInfo" class="peq suave"><span class="cargando"></span></div></div>
+      <div class="tarjeta" id="regAdmin"><b>Regiones y fuentes de noticias</b>
         <p class="suave peq">Agrega o quita regiones y sus fuentes (RSS).</p>
         <div id="regLista"><span class="cargando"></span></div></div>
-      <div class="tarjeta"><b>🕕 Actualización diaria</b><p class="suave peq">Última: ${yo.diaria_ultima ? new Date(yo.diaria_ultima * 1000).toLocaleString(LOC, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "nunca"}.</p>
+      <div class="tarjeta"><b>Actualización diaria</b><p class="suave peq">Última: ${yo.diaria_ultima ? new Date(yo.diaria_ultima * 1000).toLocaleString(LOC, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "nunca"}.</p>
         <div class="fila"><input type="time" id="horaDiaria" value="${esc(yo.hora_diaria)}" style="width:auto">
         <button class="chip" data-hora="06:00">6:00 a. m.</button><button class="chip" data-hora="22:00">10:00 p. m.</button>
         <button class="btn peq" id="guardarHora">Guardar hora</button></div></div>` : `<div class="tarjeta"><p class="suave">La configuración avanzada solo la cambia quien administra esta Academia.</p></div>`}
@@ -3252,11 +3245,9 @@ VISTAS.ajustes = async () => {
   pintarRegiones(prioReg, cfg.editable);
   pintarVersion(cfg.editable, false);
   if (cfg.editable) pintarAuto();
-  cargarTemas().then((ts) => {
-    const act = leerLS("paleta") || "clasico";
-    $("#paletas").innerHTML = ts.map((t) => `<button class="chip ${t.id === act ? "activo" : ""}" data-paleta="${esc(t.id)}" title="${esc(t.descripcion || "")}">${esc(t.nombre)}</button>`).join("");
-    $$("[data-paleta]").forEach((b) => (b.onclick = () => { escribirLS("paleta", b.dataset.paleta); aplicarApariencia(); $$("[data-paleta]").forEach((x) => x.classList.toggle("activo", x === b)); }));
-  });
+  if (cfg.editable) montarVincular($("#vincularCaja"));
+  if (cfg.editable) ajustesVoces($("#vocesAjustes"));
+  pintarPaletas();
   $("#acento").oninput = (e) => { escribirLS("acento", e.target.value); aplicarApariencia(); };
   $("#acentoQuitar").onclick = () => { escribirLS("acento", ""); aplicarApariencia(); };
   $$("[data-escala]").forEach((b) => (b.onclick = () => { escribirLS("escala", b.dataset.escala); aplicarApariencia(); $$("[data-escala]").forEach((x) => x.classList.toggle("activo", x === b)); }));
@@ -3271,7 +3262,7 @@ VISTAS.ajustes = async () => {
       $("#cDet").innerHTML = `<span class="cargando"></span> Buscando…`;
       const r = await api("config/detectar", {});
       $("#cDet").innerHTML = r.servidores.map((x) => x.lugar === "tailnet" && !x.disponible ? `❌ ${esc(x.nombre)}: no responde` :
-        `<button class="chip" data-url="${esc(x.url)}">✅ ${esc(x.nombre)} · ${x.modelos.length} modelos</button>`).join(" ") || "No encontré servidores de IA en este PC.";
+        `<button class="chip" data-url="${esc(x.url)}">${esc(x.nombre)} · ${x.modelos.length} modelos</button>`).join(" ") || "No encontré servidores de IA en este PC.";
       $$("[data-url]", $("#cDet")).forEach((b) => (b.onclick = () => {
         const x = r.servidores.find((s_) => s_.url === b.dataset.url);
         $("#cIa").value = x.url; cmodo = x.lugar === "tailnet" ? "remoto" : "local";
@@ -3281,7 +3272,12 @@ VISTAS.ajustes = async () => {
       }));
     };
     const datosC = () => ({ modo: cmodo, ia_url: $("#cIa").value.trim(), modelo: $("#cMod").value.trim(), modelo_ligero: $("#cLig").value.trim(),
-      searx_url: $("#cSx").value.trim(), aigate_url: $("#cAg").value.trim(), permitir_interrumpir: $("#cInt").checked, trabajos_paralelos: Math.max(0, $("#cPar").value === "" ? 1 : (+$("#cPar").value || 0)), fondo_a_la_vez: Math.max(0, +$("#cFondo").value || 0), trabajos_nube: +$("#cNube").value || 0, noticias_a_fondo_por_persona: +$("#cNot").value || 8, lecciones_adelantadas: +$("#cAde").value });
+      searx_url: $("#cSx").value.trim(), aigate_url: $("#cAg").value.trim(), permitir_interrumpir: $("#cInt").checked, trabajos_paralelos: Math.max(0, $("#cPar").value === "" ? 1 : (+$("#cPar").value || 0)), fondo_a_la_vez: Math.max(0, +$("#cFondo").value || 0), trabajos_nube: +$("#cNube").value || 0,
+      colas_separadas: !!$("#cColas").value, cola_rapida: $("#cRap").value, cola_larga: $("#cLar").value, cola_rapida_min: $("#cRapMin").value, colas_ayudan: $("#cAyu").checked,
+      noticias_a_fondo_por_persona: +$("#cNot").value || 8, lecciones_adelantadas: +$("#cAde").value,
+      qa_reglas: $("#cQaReg").checked, qa_local: Math.max(0, Math.min(1, +$("#cQaLoc").value || 0)),
+      qa_externo: Math.max(0, Math.min(4, +$("#cQaExt").value || 0)), qa_externo_cmd: $("#cQaCmd").value });
+    $("#cColas").onchange = (e) => { $("#cDosColas").hidden = !e.target.value; $("#cUnaCola").hidden = !!e.target.value; };
     $("#cProbar").onclick = async () => {
       $("#cEstado").innerHTML = `<span class="cargando"></span> Probando…`;
       const r = await api("config/probar", datosC());
@@ -3299,9 +3295,35 @@ VISTAS.ajustes = async () => {
     try { const r = await api("horario", { hora: $("#horaDiaria").value }); aviso(`🕕 Actualización diaria a las ${r.hora}`); } catch (e) { aviso(e.message); }
   };
   $$("[data-tema-visual]").forEach((b) => (b.onclick = () => { escribirLS("tema", b.dataset.temaVisual); aplicarTema(); enrutar(); }));
+  const idiomasCat = yo.idiomas_catalogo || [{ codigo: "es", nombre: "Español" }, { codigo: "en", nombre: "Inglés" }];
+  const sabeSet = new Set((p.idiomas_sabe || []).map((x) => String(x || "").toLowerCase()).filter(Boolean));
+  const pintarIdiomasSabe = () => {
+    const nat = $("#pIdiomaNat") ? $("#pIdiomaNat").value : (p.idioma_nativo || "es");
+    sabeSet.delete(nat);
+    const conocidos = new Map(idiomasCat.map((x) => [x.codigo, x.nombre]));
+    const lista = [...idiomasCat.filter((x) => x.codigo !== nat), ...[...sabeSet].filter((c) => !conocidos.has(c)).map((c) => ({ codigo: c, nombre: c.toUpperCase() }))];
+    if ($("#pIdiomasSabe")) {
+      $("#pIdiomasSabe").innerHTML = lista.map((x) => `<button type="button" class="chip ${sabeSet.has(x.codigo) ? "activo" : ""}" data-sabe-idioma="${esc(x.codigo)}">${esc(x.nombre)}</button>`).join("");
+      $$("[data-sabe-idioma]", $("#pIdiomasSabe")).forEach((b) => (b.onclick = () => {
+        const c = b.dataset.sabeIdioma;
+        if (sabeSet.has(c)) sabeSet.delete(c); else sabeSet.add(c);
+        pintarIdiomasSabe();
+      }));
+    }
+  };
+  pintarIdiomasSabe();
+  if ($("#pIdiomaNat")) $("#pIdiomaNat").onchange = pintarIdiomasSabe;
+  if ($("#pIdiomaAdd")) $("#pIdiomaAdd").onclick = () => {
+    const c = ($("#pIdiomaExtra").value || "").trim().toLowerCase().split(/[-_\s]/)[0];
+    if (!/^[a-z]{2}$/.test(c)) return aviso("Escribe un código ISO de 2 letras (p. ej. nl, ar, pl)");
+    sabeSet.add(c); $("#pIdiomaExtra").value = ""; pintarIdiomasSabe();
+  };
   if ($("#perfilSel")) $("#perfilSel").onchange = (e) => { document.cookie = "perfil=" + encodeURIComponent(e.target.value) + ";path=/;max-age=31536000"; location.reload(); };
   const guardarTodo = async (destino) => {
+    const idioma_nativo = $("#pIdiomaNat") ? $("#pIdiomaNat").value : (p.idioma_nativo || "es");
+    const idiomas_sabe = [...sabeSet].filter((c) => c !== idioma_nativo);
     await api("perfil", { nombre: $("#pNombre").value, situacion: $("#pSit").value, metas: $("#pMetas").value, estilo: $("#pEstilo").value,
+      idioma_nativo, idiomas_sabe,
       nuevos_dia: +$("#pNuevos").value, tarjetas_nuevas_dia: +$("#pTarj").value, minutos_dia: +$("#pMin").value,
       solo_lapiz: $("#pLapiz").checked, dia_maxima: $("#pDiaMax").checked, modo_lectura: $("#pModoLect").value,
       paso_a_paso: { si: true, no: false }[$("#pPaso").value] ?? null, diagnostico_previo: $("#pDiag").checked, pesos, regiones: prioReg, configurado: true });
@@ -3319,6 +3341,7 @@ async function pintarVersion(admin, buscar) {
   const el = $("#verInfo"); if (!el) return;
   el.insertAdjacentHTML("afterend", $("#fuenteInfo") ? "" : `<p class="peq suave" id="fuenteInfo">Software libre (AGPL-3.0) · <a href="${FUENTE}" target="_blank" rel="noopener">código fuente y manuales</a> · solo se dona el software: cada quien lo corre en su propio PC.</p>`);
   const v = await api("version" + (buscar ? "?buscar=1" : "")).catch(() => ({ git: false }));
+  if (!el.isConnected) return;
   if (!v.git) {
     el.innerHTML = `Versión <b>${esc(v.version)}</b>. ` + (v.docker ? "Corre en Docker: para actualizar, <code>docker compose pull && docker compose up -d</code> (tus datos están en el volumen y no se tocan)."
       : "Instalada sin Git (por ZIP): para actualizar, descarga el ZIP nuevo y copia tu carpeta <code>datos/</code>."); return;
@@ -3327,10 +3350,10 @@ async function pintarVersion(admin, buscar) {
   el.innerHTML = `Versión <b>${esc(v.version)}</b> · commit <code>${esc(v.commit)}</code> del ${new Date(v.fecha).toLocaleDateString(LOC)} — «${esc(v.mensaje)}»<br>
     Código: <code>${esc(repo || "sin remoto")}</code> (rama ${esc(v.rama)}). Es el mismo código para todas las instalaciones; solo cambia la configuración de arriba y los datos.
     ${v.cambios_locales ? `<br>⚠️ Hay cambios locales sin subir en el código.` : ""}
-    ${v.buscado === undefined ? `<div class="fila" style="margin-top:.5rem"><button class="btn peq" id="verBuscar">🔄 Buscar actualizaciones</button></div>` :
+    ${v.buscado === undefined ? `<div class="fila" style="margin-top:.5rem"><button class="btn peq" id="verBuscar">Buscar actualizaciones</button></div>` :
       !v.buscado ? `<br>❌ No pude consultar GitHub (sin conexión o sin permiso).` :
       v.atras ? `<br><b>Hay ${v.atras} cambio(s) nuevo(s):</b><ul>${v.novedades.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>
-        ${admin ? `<button class="btn pri peq" id="verActualizar">⬇️ Actualizar ahora</button>` : ""}` :
+        ${admin ? `<button class="btn pri peq" id="verActualizar">Actualizar ahora</button>` : ""}` :
       `<br>✅ Al día con GitHub${v.adelante ? ` (este PC tiene ${v.adelante} cambio(s) que aún no están en GitHub)` : ""}.`}`;
   if ($("#verBuscar")) $("#verBuscar").onclick = () => { el.innerHTML = `<span class="cargando"></span> Consultando GitHub…`; pintarVersion(admin, true); };
   if ($("#verActualizar")) $("#verActualizar").onclick = async () => {
@@ -3343,7 +3366,7 @@ async function pintarVersion(admin, buscar) {
 
 /* ---------- regiones de noticias: prioridad por persona (Básico) y catálogo (Avanzado, administrador) ---------- */
 async function pintarRegiones(prioReg, admin) {
-  const r = await api("regiones").catch(() => null); if (!r) return;
+  const r = await api("regiones").catch(() => null); if (!r || !$("#regPrio")) return;   // se fue de Ajustes mientras cargaba
   r.regiones.forEach((x) => { REGIONES[x.id] = x; prioReg[x.id] = x.prioridad; });
   $("#regPrio").innerHTML = r.regiones.map((x) => `<div class="fila entre" style="margin:.3rem 0">
       <span title="${esc(x.descripcion || "")}">${esc(x.icono)} ${esc(x.nombre)} <span class="suave peq">· ${x.fuentes.length} fuentes</span></span>
@@ -3358,10 +3381,10 @@ async function pintarRegiones(prioReg, admin) {
         <div><label>Dirección del RSS</label><input type="text" class="fUrl" placeholder="https://…/rss"></div>
         <div><label>Idioma · peso</label><div class="fila"><select class="fIdi">${idiomas.map((i) => `<option>${i}</option>`).join("")}</select>
           <select class="fPeso"><option value="1">1</option><option value="2" selected>2</option><option value="3">3</option></select></div></div></div>
-      <div class="fila" style="margin-top:.4rem"><button class="btn peq" data-probar="${esc(x.id)}">🔌 Probar</button><button class="btn pri peq" data-agregar="${esc(x.id)}">➕ Agregar fuente</button>
+      <div class="fila" style="margin-top:.4rem"><button class="btn peq" data-probar="${esc(x.id)}">Probar</button><button class="btn pri peq" data-agregar="${esc(x.id)}">Agregar fuente</button>
         ${x.id !== "global" ? `<button class="btn fantasma peq" data-quitar-region="${esc(x.id)}">Quitar región</button>` : ""}<span class="suave peq fEstado"></span></div></details>`).join("") + `
     <div class="fila" style="margin-top:.8rem"><input type="text" id="rIco" value="📍" style="width:4rem"><input type="text" id="rNom" placeholder="Nueva región (p. ej. Ecuador)" style="flex:1">
-      <button class="btn peq" id="rAgregar">➕ Agregar región</button></div>
+      <button class="btn peq" id="rAgregar">Agregar región</button></div>
     <p class="peq suave" style="margin-top:.6rem">Para perfiles nuevos: ${Object.entries(r.por_defecto).map(([k, v]) => `${esc(REGIONES[k]?.icono || k)} ${v}`).join(" · ")}
       <button class="btn fantasma peq" id="rDefecto">Usar mis prioridades de arriba</button></p>`;
   const caja = (b) => b.closest("details");
@@ -3402,23 +3425,47 @@ function aplicarTema() {
   if (t === "auto") document.documentElement.removeAttribute("data-theme"); else document.documentElement.dataset.theme = t;
   aplicarApariencia();
 }
-let _temas = null;
+const PALETA_BASE = "frontera";   // la de estilo.css; las demás son archivos de web/temas/
+let _temas = null, _turnoAparien = 0;
 const _paletas = {};
 async function cargarTemas() {
-  if (!_temas) _temas = await fetch("temas/index.json").then((r) => r.json()).catch(() => [{ id: "clasico", nombre: "Clásica" }]);
+  if (!_temas) _temas = await fetch("temas/index.json").then((r) => r.json()).catch(() => [{ id: PALETA_BASE, nombre: "Frontera" }]);
   return _temas;
 }
+const cargarPaleta = async (id) => (_paletas[id] = _paletas[id] || (await fetch(`temas/${encodeURIComponent(id)}.json`).then((r) => r.json()).catch(() => ({}))));
+const modoOscuro = () => { const t = document.documentElement.dataset.theme; return t === "dark" || (!t && matchMedia("(prefers-color-scheme: dark)").matches); };
+/* contraste WCAG entre dos colores #rrggbb */
+const rgbDe = (h) => { const x = String(h).trim().replace("#", ""), c = x.length === 3 ? [...x].map((k) => k + k).join("") : x; return [0, 2, 4].map((i) => parseInt(c.slice(i, i + 2), 16)); };
+const luzDe = (c) => { const f = c.map((v) => ((v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)); return 0.2126 * f[0] + 0.7152 * f[1] + 0.0722 * f[2]; };
+const contraste = (a, b) => { const [x, y] = [luzDe(a), luzDe(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+/* El color que elige la persona no se cambia: solo se calcula qué letra se lee encima y, para enlaces y gráficas sobre el
+   fondo, el tono más cercano a ese color que se distinga. */
+function tokensAcento(acento, css) {
+  const a = rgbDe(acento), fondos = ["--fondo", "--panel", "--panel2"].map((k) => rgbDe(css.getPropertyValue(k))), texto = rgbDe(css.getPropertyValue("--texto"));
+  let x = a;
+  for (let i = 1; i <= 20 && Math.min(...fondos.map((f) => contraste(x, f))) < 4.5; i++) x = a.map((v, k) => Math.round(v + (texto[k] - v) * (i / 20)));
+  return { "--acento": acento, "--acento-t": contraste(a, [255, 255, 255]) >= contraste(a, [10, 13, 24]) ? "#ffffff" : "#0a0d18", "--acento-x": "#" + x.map((v) => v.toString(16).padStart(2, "0")).join("") };
+}
 async function aplicarApariencia() {
-  const raiz = document.documentElement, pal = leerLS("paleta") || "clasico", acento = leerLS("acento");
+  const turno = ++_turnoAparien, raiz = document.documentElement, pal = leerLS("paleta") || PALETA_BASE, acento = leerLS("acento");
+  const tokens = pal === PALETA_BASE ? {} : (await cargarPaleta(pal))[modoOscuro() ? "oscuro" : "claro"] || {};
+  if (turno !== _turnoAparien) return;   // la persona ya eligió otra
   raiz.style.cssText = "";
   raiz.style.fontSize = (+leerLS("escala") || 1) * 100 + "%";
-  if (pal !== "clasico") {
-    _paletas[pal] = _paletas[pal] || (await fetch(`temas/${encodeURIComponent(pal)}.json`).then((r) => r.json()).catch(() => ({})));
-    const oscuro = raiz.dataset.theme === "dark" || (!raiz.dataset.theme && matchMedia("(prefers-color-scheme: dark)").matches);
-    for (const [k, v] of Object.entries((oscuro ? _paletas[pal].oscuro : _paletas[pal].claro) || {}))
-      if (/^[a-z0-9-]+$/.test(k)) raiz.style.setProperty("--" + k, String(v));
-  }
-  if (acento) raiz.style.setProperty("--acento", acento);
+  for (const [k, v] of Object.entries(tokens)) if (/^[a-z0-9-]+$/.test(k)) raiz.style.setProperty("--" + k, String(v));
+  const css = getComputedStyle(raiz);
+  if (/^#[0-9a-f]{6}$/i.test(acento)) for (const [k, v] of Object.entries(tokensAcento(acento, css))) raiz.style.setProperty(k, v);
+  $('meta[name="theme-color"]')?.setAttribute("content", css.getPropertyValue("--fondo").trim());
+}
+/* Selector de paletas: cada una se muestra con sus propios colores en el modo actual. */
+async function pintarPaletas() {
+  const caja = $("#paletas"), ts = await cargarTemas(), todas = await Promise.all(ts.map((t) => cargarPaleta(t.id)));
+  if (!caja?.isConnected) return;
+  const act = leerLS("paleta") || PALETA_BASE, modo = modoOscuro() ? "oscuro" : "claro";
+  caja.innerHTML = ts.map((t, i) => { const c = todas[i][modo] || {}, col = (k) => esc(String(c[k] || "").replace(/[^#\w]/g, ""));
+    return `<button type="button" class="paleta" data-paleta="${esc(t.id)}" aria-pressed="${t.id === act}"><span class="paleta-m" style="background:${col("fondo")}"><i style="background:${col("panel")}"></i><i style="background:${col("acento")}"></i><i style="background:${col("suave")}"></i><i style="background:${col("texto")}"></i></span>
+      <b>${esc(t.nombre)}</b><small>${esc(t.descripcion || "")}</small></button>`; }).join("");
+  $$("[data-paleta]", caja).forEach((b) => (b.onclick = () => { escribirLS("paleta", b.dataset.paleta); aplicarApariencia(); $$("[data-paleta]", caja).forEach((x) => x.setAttribute("aria-pressed", x === b)); }));
 }
 matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", aplicarApariencia);
 
@@ -3434,9 +3481,10 @@ function preguntarSiNo(titulo, texto, si = "Sí", no = "No") {
 async function pintarAuto() {
   const el = $("#autoCuerpo"); if (!el) return;
   const r = await api("escaneo").catch((e) => ({ error: e.message }));
+  if (!el.isConnected) return;
   const g = r.guardado;
   if (!g) {
-    el.innerHTML = `<button class="btn pri" id="autoEscanear">🔍 Escanear mi PC</button>`;
+    el.innerHTML = `<button class="btn pri" id="autoEscanear">Escanear mi PC</button>`;
   } else {
     const e = g.escaneo, rec = g.recomendacion, c = rec.config, horas = Math.max(0, Math.round((g.expira - Date.now() / 1000) / 3600));
     el.innerHTML = `<p class="peq">Escaneado el ${new Date(g.creado * 1000).toLocaleString(LOC, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}
@@ -3449,8 +3497,8 @@ async function pintarAuto() {
       ${rec.pasos.length ? `<p class="peq" style="margin-bottom:.2rem"><b>Cómo completarlo</b></p><ol class="peq">${rec.pasos.map((x) => `<li>${md(x).replace(/^<p>|<\/p>\s*$/g, "")}</li>`).join("")}</ol>` : ""}
       <p class="peq" style="margin-bottom:.2rem"><b>Configuración recomendada</b></p>
       <table class="tabla peq">${Object.entries(c).map(([k, v]) => `<tr><td><code>${esc(k)}</code></td><td>${esc(v === "" ? "—" : v)}</td></tr>`).join("")}</table>
-      <div class="fila" style="margin-top:.6rem"><button class="btn pri" id="autoAplicar">✅ Aplicar esta configuración</button>
-        <button class="btn" id="autoEscanear">🔄 Escanear de nuevo</button><button class="btn fantasma peq" id="autoBorrar">🗑️ Borrar el escaneo ya</button></div>`;
+      <div class="fila" style="margin-top:.6rem"><button class="btn pri" id="autoAplicar">Aplicar esta configuración</button>
+        <button class="btn" id="autoEscanear">Escanear de nuevo</button><button class="btn fantasma peq" id="autoBorrar">Borrar el escaneo ya</button></div>`;
   }
   $("#autoEscanear").onclick = async () => {
     if (!(await preguntarSiNo("🔍 ¿Escanear este PC?", `Voy a revisar, <b>solo en este PC</b>: sistema, procesador, memoria, tarjeta gráfica,

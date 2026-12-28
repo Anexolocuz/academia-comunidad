@@ -38,6 +38,11 @@ DEFECTO = {
     "aigate_url": "",                             # opcional: http://<pc>:9137/state (no molestar si se juega)
     "trabajos_paralelos": 1,                      # tareas a la vez en el servidor de IA (= llama-server --parallel N; 0 = carril local en pausa)
     "fondo_a_la_vez": 1,                          # de esas, cuántas de fondo (lecciones, noticias); el resto, para lo que pides tú. 0 = sin límite
+    "colas_separadas": False,                     # True = dos colas en este equipo: una prefiere lo rápido y otra lo largo (reemplaza a
+                                                  # trabajos_paralelos y fondo_a_la_vez)
+    "cola_rapida": 1, "cola_larga": 1,            # tareas a la vez de cada cola (la suma = llama-server --parallel N)
+    "cola_rapida_min": 10,                        # hasta cuántos minutos (mediana real del tipo de tarea) cuenta como «rápida»
+    "colas_ayudan": True,                         # una cola sin tareas de las suyas toma de la otra; False = espera a las suyas
     "nube_proveedor2": "", "nube_modelo2": "", "nube_modelo2_respaldo": "", "nube_url2": "",   # API de reserva (opcional)
     "nube_reintento_mensual_dias": 15,            # cada cuántos días reintenta un modelo cuyo límite es mensual
     "trabajos_nube": 0,                           # tareas a la vez en la API de la nube (0 = sin carril propio); va APARTE de las locales
@@ -51,6 +56,10 @@ DEFECTO = {
     "acciones_pronostico_diario": True,           # 💹 cada día, pronóstico a 30 días de cada acción vigilada (False = solo
                                                   # noticias y alertas; el pronóstico se pide a mano)
     "verificar_lecciones": False,                 # True = cada lección nueva se contrasta sola con fuentes verificadas
+    "qa_reglas": True,                            # True = reglas automáticas sin IA (pista, fuentes, fuga, esquema, cuentas)
+    "qa_local": 0,                                # 1 = revisión ciega con la IA del equipo (gasta GPU); 0 = apagado
+    "qa_externo": 0,                              # 0 = apagado; 1-4 = revisiones en paralelo con claude/agy (gasta tokens)
+    "qa_externo_cmd": "claude",                   # comando para QA externo: "claude" | "agy"
     "modelos_cedibles": [],                       # modelos de otras apps que ceden el turno a lo que PIDES tú cuando llevan
                                                   # 20 s sin procesar (p. ej. el de un servicio de memoria); [] = siempre esperar
     "supermemory_estado_url": "",                 # opcional: URL de otra app que devuelva JSON {"en_curso": true|false}
@@ -72,12 +81,16 @@ DEFECTO = {
     "nube_tope_global_usd": 20.0,                 # gasto máximo al mes entre todas las personas
     # --- avisos (avisos.py; el token del bot va en datos/secretos.json) ---
     "url_publica": "",                            # dirección con la que se abre la Academia (va en los avisos), p. ej. https://pc.tailnet.ts.net:15443
+    "voces_conectores": [],                      # dónde buscar opinión pública sobre una noticia (voces.py): hn, bluesky, mastodon, x; vacío = en ninguno
     "ntfy_url": "https://ntfy.sh",                # servidor de ntfy (avisos al celular sin cuentas); puede ser el tuyo
     # --- seguridad (ver docs/SEGURIDAD_Y_DATOS.md) ---
     "redes_locales": ["127.0.0.0/8", "::1/128"],  # quién cuenta como «este PC» (admin sin clave). En Docker se añade
                                                   # la red interna del contenedor (el puerto solo se publica en 127.0.0.1)
     "clave_acceso": "",                           # si no está vacía, cualquier equipo que NO sea este PC (ni Tailscale)
                                                   # puede entrar con esta clave; vacía = solo este PC y Tailscale
+    "puerto_tls": 0,                              # HTTPS de casa con certificado propio (datos/tls/cert.pem y clave.pem);
+                                                  # los crea el instalador si se acepta; 0 = apagado. Ver docs/DISPOSITIVOS.md
+    "host_tls": "0.0.0.0",
     "hosts_permitidos": [],                       # nombres extra con los que se abre (p. ej. "academia.lan");
                                                   # localhost, 127.0.0.1 y *.ts.net ya están permitidos
 }

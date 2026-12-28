@@ -11,7 +11,8 @@ Qué hace:
  2. Si no, pregunta el modo: IA en este PC, o datos aquí e IA en otro PC tuyo (p. ej. por Tailscale).
  3. Guarda datos/configuracion.json (cada PC tiene la suya; no va a git).
  4. Deja la Academia arrancando sola con el PC y la abre en el navegador.
- 5. (Opcional) la publica en tu tailnet para usarla desde el celular.
+ 5. (Opcional, siempre pregunta) HTTPS en casa con certificado propio para la app de Android.
+ 6. (Opcional) la publica en tu tailnet para usarla fuera de casa.
 """
 import json
 import os
@@ -33,6 +34,7 @@ for _f in (sys.stdout, sys.stderr):   # Windows: consolas y tuberías sin UTF-8 
 
 RAIZ = Path(__file__).resolve().parent
 sys.path.insert(0, str(RAIZ / "app"))
+import certificado  # noqa: E402
 import escaneo  # noqa: E402  (mismo escáner que el botón de Ajustes)
 
 DATOS = RAIZ / "datos"
@@ -111,6 +113,16 @@ def ram_gb():
 def puerto_libre(p):
     with socket.socket() as s:
         return s.connect_ex(("127.0.0.1", p)) != 0
+
+
+def puerto_libre_en_red(p):
+    """Como puerto_libre, pero en todas las interfaces: otro programa puede usarlo solo en una (p. ej. Tailscale)."""
+    with socket.socket() as s:
+        try:
+            s.bind(("0.0.0.0", p))
+            return True
+        except OSError:
+            return False
 
 
 def elegir_modelo(modelos, sugerido):
@@ -213,6 +225,55 @@ def configurar():
     return c
 
 
+def orden_cortafuegos(puerto, ip):
+    """La orden que abre el puerto solo a la red de casa. Se muestra; el instalador no la ejecuta."""
+    red = "10.0.0.0/8" if ip.startswith("10.") else "192.168.0.0/16" if ip.startswith("192.168.") else "172.16.0.0/12"
+    if SISTEMA == "Windows":
+        return ('netsh advfirewall firewall add rule name="Academia" dir=in action=allow protocol=TCP '
+                f"localport={puerto} profile=private remoteip=localsubnet")
+    if SISTEMA == "Linux" and shutil.which("ufw"):
+        return f"sudo ufw allow from {red} to any port {puerto} proto tcp"
+    if SISTEMA == "Linux" and shutil.which("firewall-cmd"):
+        return (f"sudo firewall-cmd --permanent --add-rich-rule='rule family=ipv4 source address={red} "
+                f"port port={puerto} protocol=tcp accept' && sudo firewall-cmd --reload")
+    return ""
+
+
+def https_de_casa(c):
+    """Pregunta antes de abrir un puerto. Sin respuesta (--auto) queda como estaba: apagado en una instalación nueva."""
+    previo = int(c.get("puerto_tls") or 0)
+    puerto = previo or next((p for p in range(8443, 8500) if puerto_libre_en_red(p)), 8443)
+    print(f"""
+   HTTPS en casa (opcional): para vincular la app de Android sin otra cuenta ni otra app. Crea un certificado
+   propio en datos/tls/ y abre el puerto {puerto} de este PC solo para tu red privada. Se puede apagar después.""")
+    if not si_no("   ¿Encender HTTPS en casa?", bool(previo)):
+        c["puerto_tls"] = 0
+        if previo:
+            print(f"   Apagado. Si habías abierto el puerto {previo} en el cortafuegos, ya puedes cerrarlo.")
+        return
+    try:
+        nuevo = certificado.crear(DATOS / "tls")
+        fp = certificado.huella_spki((DATOS / "tls" / "cert.pem").read_text(encoding="ascii"))
+    except (OSError, ValueError) as e:
+        c["puerto_tls"] = 0
+        print(f"   ⚠️  No se encendió: {e}")
+        return
+    c["puerto_tls"] = puerto
+    print(f"   ✅ Certificado {'creado' if nuevo else 'conservado'} en {DATOS / 'tls'}. Guárdalo con tus respaldos.\n      Huella: {fp}")
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        try:
+            s.connect(("192.0.2.1", 9))        # no envía nada: solo dice qué dirección usa este PC
+            ip = s.getsockname()[0]
+        except OSError:
+            ip = "192.168."
+    orden = orden_cortafuegos(puerto, ip)
+    if orden:
+        print("   Falta permitirlo en el cortafuegos. Corre tú esta orden" +
+              (" en una terminal como administrador" if SISTEMA == "Windows" else "") + f":\n      {orden}")
+    else:
+        print(f"   Si este PC tiene cortafuegos, permite el puerto TCP {puerto} solo para tu red de casa.")
+
+
 def autoarranque(puerto):
     py = sys.executable
     servidor = RAIZ / "app" / "servidor.py"
@@ -309,6 +370,7 @@ def main():
         puerto = next(p for p in range(8092, 8200) if puerto_libre(p))
     c["puerto"] = puerto
     c.setdefault("host", "127.0.0.1")
+    https_de_casa(c)
     CONFIG.write_text(json.dumps(c, ensure_ascii=False, indent=2), encoding="utf-8")
     try:
         os.chmod(CONFIG, 0o600)        # puede guardar la clave de acceso
@@ -319,7 +381,7 @@ def main():
     titulo("3/4 · Arranque automático")
     autoarranque(puerto)
 
-    titulo("4/4 · Celular y tablet (opcional)")
+    titulo("4/4 · Usarla fuera de casa con Tailscale (opcional)")
     ts = shutil.which("tailscale")
     if ts and si_no("   ¿Publicarla en tu tailnet (HTTPS, solo tus equipos) para abrirla desde el celular?", not AUTO):
         cmd = [ts, "serve", "--bg", "--https=15443", f"http://127.0.0.1:{puerto}"]
@@ -331,7 +393,7 @@ def main():
             print("   ⚠️  No se pudo (puede requerir administrador). Corre tú: " + " ".join(cmd))
             print("      " + (r.stderr or "").strip()[:300])
     elif not ts:
-        print("   Tailscale no está instalado: https://tailscale.com/download (luego: tailscale serve --bg "
+        print("   Solo si quieres abrirla fuera de casa: instala Tailscale con tu cuenta, https://tailscale.com/download (luego: tailscale serve --bg "
               f"--https=15443 http://127.0.0.1:{puerto})")
 
     url = f"http://127.0.0.1:{puerto}/"
@@ -345,7 +407,7 @@ def main():
     print(f"""   Abre: {url}
    Primer paso dentro de la app: ⚙️ Ajustes → tu perfil y la prioridad de las áreas que quieras
    (todas empiezan en 0), o crea tus propias áreas y metas en 🎯.
-   Celular o tablet: mira docs/facil/CELULAR.md (Tailscale o clave de acceso en tu red de casa).
+   Celular o tablet: mira docs/facil/CELULAR.md (HTTPS en casa, Tailscale o clave de acceso).
    Manuales: docs/facil/ (versión fácil) y docs/ (versión completa).""")
     try:
         webbrowser.open(url)

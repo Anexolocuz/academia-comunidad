@@ -247,6 +247,7 @@ def recomendar(e, actual=None):
 
     # ritmo de la IA según la potencia: que nunca deje el PC inutilizable
     c["trabajos_paralelos"] = 1
+    c["colas_separadas"] = False   # dos colas necesitan 2 tareas a la vez: se activan a mano
     c["lecciones_adelantadas"] = 2 if gpu_buena else 1 if gpu else 0
     c["noticias_a_fondo_por_persona"] = 8 if gpu_buena else 4 if gpu else 2
     c["permitir_interrumpir"] = False

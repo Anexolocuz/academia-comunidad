@@ -42,46 +42,67 @@ def _fuentes_de(usuario, temas, solo_verificadas=False):
     if not temas:
         return []
     marcas = ",".join("?" * len(temas))
-    filtro = " AND (modelo LIKE ? OR modelo LIKE ?)" if solo_verificadas else ""
     out = []
-    for r in filas(f"SELECT tema, fuentes FROM leccion WHERE usuario=? AND tema IN ({marcas}) AND fuentes IS NOT NULL{filtro}",
-                   (usuario, *temas, *(VERIFICADAS if solo_verificadas else ()))):
+    for r in filas(f"SELECT tema, modelo, fuentes FROM leccion WHERE usuario=? AND tema IN ({marcas}) AND fuentes IS NOT NULL",
+                   (usuario, *temas)):
+        es_ext = any(str(r.get("modelo") or "").lower().startswith(p.rstrip("%")) for p in VERIFICADAS)
         try:
             for f in json.loads(r["fuentes"] or "[]"):
-                if isinstance(f, dict) and str(f.get("url") or "").startswith(("http://", "https://")) \
-                        and not (solo_verificadas and f.get("agregada")):   # agregada al actualizar: sin comprobar a mano
-                    out.append(f | {"_tema": r["tema"]})
+                if not isinstance(f, dict):
+                    continue
+                u = str(f.get("url") or "")
+                if not u.startswith(("http://", "https://")):
+                    continue
+                if solo_verificadas:
+                    es_paper_real = (f.get("tipo") == "paper") and (
+                        bool(f.get("doi")) or "doi.org/" in u or "openalex.org/" in u)
+                    if f.get("agregada") or not (es_ext or es_paper_real):
+                        continue
+                out.append(f | {"_tema": r["tema"]})
         except ValueError:
             continue
     return out
 
 
-def _lectura(t, u, tipo, origen, detalle=""):
-    return {"t": str(t)[:300], "u": str(u)[:500], "tipo": tipo, "origen": origen, "detalle": str(detalle)[:200]}
+def _lectura(t, u, tipo, origen, detalle="", extra=None):
+    reg = {"t": str(t)[:300], "u": str(u)[:500], "tipo": tipo, "origen": origen, "detalle": str(detalle)[:240]}
+    if isinstance(extra, dict):
+        for k in ("autores", "anio", "por_que", "abierto", "modulo"):
+            if extra.get(k):
+                reg[k] = extra[k]
+    return reg
 
 
-def _lecturas(usuario, area, modulos, excluir_urls, excluir_tema=None, con_recursos=True):
+def _lecturas(usuario, area, modulos, excluir_urls, excluir_tema=None, con_recursos=True, limite=MAX_LECTURAS):
     vistos, out = set(excluir_urls), []
 
     def poner(x):
-        if x["u"] in vistos or len(out) >= MAX_LECTURAS:
+        if x["u"] in vistos or len(out) >= limite:
             return
         vistos.add(x["u"])
         out.append(x)
 
-    for m in modulos:                                            # 1. curadas del módulo
+    for m in modulos:                                            # 1. curadas o descubiertas del módulo
         for l in m.get("lecturas") or []:
             if isinstance(l, dict) and str(l.get("u", "")).startswith(("http://", "https://")):
-                poner(_lectura(l.get("t") or l["u"], l["u"], l.get("tipo") or "web", "módulo", m["t"]))
+                meta = ", ".join(str(x) for x in (l.get("autores"), l.get("anio")) if x)
+                det = " · ".join(x for x in (meta, l.get("por_que"), m["t"]) if x)
+                poner(_lectura(l.get("t") or l["u"], l["u"], l.get("tipo") or "web", "módulo", det,
+                               extra={"autores": l.get("autores"), "anio": l.get("anio"),
+                                      "por_que": l.get("por_que"), "abierto": l.get("abierto"), "modulo": m["t"]}))
     temas = [t["id"] for m in modulos for t in m["temas_obj"] if t["id"] != excluir_tema]
     nombres = {t["id"]: t["t"] for m in modulos for t in m["temas_obj"]}
-    fuentes = _fuentes_de(usuario, temas, solo_verificadas=True)  # 2. de otras lecciones (papers y libros primero)
-    orden = {"paper": 0, "libro": 1, "informe": 2, "norma": 3}
+    mods_por_tema = {t["id"]: m["t"] for m in modulos for t in m["temas_obj"]}
+    fuentes = _fuentes_de(usuario, temas, solo_verificadas=True)  # 2. de otras lecciones (libros y papers primero)
+    orden = {"libro": 0, "manual": 0, "paper": 1, "informe": 2, "norma": 3}
     for f in sorted(fuentes, key=lambda f: orden.get(f.get("tipo"), 5)):
         tipo = f.get("tipo") if f.get("tipo") in orden else "web"
         detalle = ", ".join(str(x) for x in (f.get("autores"), f.get("anio")) if x)
-        poner(_lectura(f.get("titulo") or f["url"], f["url"], tipo, "lección", f"{detalle} · citado en «{nombres.get(f['_tema'], '')}»"
-                       if detalle else f"citado en «{nombres.get(f['_tema'], '')}»"))
+        citado = f"citado en «{nombres.get(f['_tema'], '')}»"
+        poner(_lectura(f.get("titulo") or f["url"], f["url"], tipo, "lección",
+                       f"{detalle} · {citado}" if detalle else citado,
+                       extra={"autores": f.get("autores"), "anio": f.get("anio"),
+                              "modulo": mods_por_tema.get(f["_tema"], "")}))
     for r in (area.get("recursos") or []) if con_recursos else []:   # 3. recursos del área
         if str(r.get("u", "")).startswith(("http://", "https://")):
             poner(_lectura(r.get("t") or r["u"], r["u"], "curso", "área"))
@@ -122,9 +143,19 @@ def para_area(usuario, area_id, regiones):
         return {"error": "área desconocida"}
     a = areas[area_id]
     noticias, aviso = _noticias(usuario, area_id, mias, regiones)
-    # la vista de la ruta ya muestra los recursos del área en su propio bloque: aquí no se repiten
-    return {"lecturas": _lecturas(usuario, a, a["modulos"], set(), con_recursos=False), "noticias": noticias,
-            "aviso_noticias": aviso}
+    # la vista de la ruta ya muestra los recursos del área en su propio bloque: aquí consolida libros/lecturas de todos los módulos
+    return {"lecturas": _lecturas(usuario, a, a["modulos"], set(), con_recursos=False, limite=48),
+            "noticias": noticias, "aviso_noticias": aviso}
+
+
+def para_modulo(usuario, ref, regiones):
+    """Libros, lecturas y noticias filtradas únicamente a un módulo."""
+    m = cur.modulo(ref, usuario)
+    mias = cur.areas_de(usuario)
+    if not m or m["area"] not in mias:
+        return {"error": "módulo desconocido"}
+    a = cur.areas(usuario)[m["area"]]
+    return {"lecturas": _lecturas(usuario, a, [m], set(), con_recursos=False, limite=16)}
 
 
 def para_tema(usuario, tid, regiones):

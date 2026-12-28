@@ -1,0 +1,6 @@
+{
+  "nombre": "Grafito",
+  "descripcion": "Sobria: grises con un toque naranja",
+  "claro": {"fondo": "#ececec", "panel": "#ffffff", "panel2": "#dedede", "texto": "#1a1a1a", "suave": "#555555", "borde": "#c4c4c4", "acento": "#aa3e00", "acento-t": "#ffffff", "bien": "#12663f", "mal": "#b3261e", "medio": "#7a4f00"},
+  "oscuro": {"fondo": "#121212", "panel": "#1c1c1c", "panel2": "#292929", "texto": "#ededed", "suave": "#b0b0b0", "borde": "#404040", "acento": "#ff9d5c", "acento-t": "#2b1000", "bien": "#74d3a0", "mal": "#ff9a91", "medio": "#edbd62"}
+}

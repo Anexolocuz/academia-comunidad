@@ -29,7 +29,7 @@ goal-based roadmaps, news compared across outlets, weekly check-ups and professi
   from "very likely" to "very unlikely" anchored to the stock's own base rate, scored (Brier) when they expire, plus an
   optional portfolio view with diversification risk. Educational only — not financial advice.
 - 🧠 Works with any OpenAI-compatible server (Ollama, LM Studio, llama.cpp, llama-swap, vLLM, Jan).
-- 🎨 Light/dark, 6 palettes (incl. high contrast), custom accent, font scaling; PWA on Android/iOS.
+- 🎨 Light/dark, 14 palettes (incl. high contrast), custom accent, font scaling; PWA on Android/iOS.
 - 🧩 Zero dependencies: Python standard library + vanilla HTML/JS — easy to read and learn from.
 - 🏷️ One version everywhere (`VERSION` → git tag → Docker image `ghcr.io/anexolocuz/academia-comunidad` → release zip).
 - 📚 Optional pre-generated content pack in [`contenidos/`](contenidos/README.md) (6 extra fields, enriched roadmaps and hundreds of ready lessons, imported on demand via `python3 contenidos/importar.py`).

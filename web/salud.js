@@ -21,7 +21,16 @@ function slSistema(f) {
     : `<p class="vacio">✅ Sin problemas: la rutina diaria, la cola, la IA, la GPU y el disco están bien.</p>`;
   const pend = Object.entries(c.pendientes_por_tipo).map(([t, n]) => `${n} ${SL.tipos[t] || t}`).join(" · ") || "nada";
   const r = f.reinicio;
-  return `<h2>🩺 Estado del equipo</h2>${problemas}
+  const pd = (f.perdidos_detalle || []);
+  const etqLink = (x) => {
+    const etq = String(x.etiqueta || "");
+    if (etq.startsWith("tema:")) return `<a href="#/tema/${encodeURIComponent(etq.slice(5))}">${esc(etq.slice(5))}</a>`;
+    return esc(etq || x.tipo);
+  };
+  return `<h2>Estado del equipo</h2>${problemas}
+    ${pd.length ? `<div class="tarjeta" style="margin:.6rem 0"><b>Tareas perdidas que alguien esperaba (${pd.length})</b>
+      <ul>${pd.map((x) => `<li>${esc(SL.tipos[x.tipo] || x.tipo)}: ${etqLink(x)} <span class="suave peq">(${slFecha(x.creado)})</span></li>`).join("")}</ul>
+      <button class="btn peq" id="slLimpiarPerdidos">✓ Marcar como vistas</button></div>` : ""}
     <div class="stats">
       <div class="stat"><b>${c.en_cola + c.conflicto}</b><span>en cola${c.conflicto ? ` (${c.conflicto} esperando a otra app)` : ""} · más vieja: ${slDur(c.mas_viejo_s)}</span></div>
       <div class="stat"><b>${c.corriendo}</b><span>corriendo ahora${c.corriendo ? ` · la más larga: ${slDur(c.corriendo_max_s)}` : ""}</span></div>
@@ -50,7 +59,7 @@ function slBase(b) {
     return `<li style="cursor:default;align-items:flex-start"><span style="flex:1;min-width:0"><b>${esc(nombre)}</b>: ${slValor(a.valor)}${dif}
       <br><span class="suave peq">Línea base: ${z ? slValor(z.valor) : "—"} · de dónde sale: ${esc(a.origen)}</span></span></li>`;
   };
-  return `<h2>📏 Tu línea base de uso</h2>
+  return `<h2>Tu línea base de uso</h2>
     <p class="suave peq">Es la foto de cómo usas la Academia hoy (${base0 ? slFecha(base0.fecha) : "se está tomando"}), guardada una sola vez.
       Sirve para saber con números —no por impresión— si los cambios que vengan te ayudan a aprender más rápido. Solo tú la ves.</p>
     <ul class="temas">${[["minutos_14d", "Minutos de estudio (14 días)"], ["minutos_30d", "Minutos de estudio (30 días)"],
@@ -62,8 +71,13 @@ function slBase(b) {
 
 VISTAS.salud = async () => {
   const [base, sis] = await Promise.all([api("salud/linea_base"), api("salud").catch((e) => ({ _error: e.message }))]);
-  vista.innerHTML = `<h1>🩺 Salud</h1>
+  vista.innerHTML = `<h1>Salud</h1>
     <p class="suave peq">Qué está pasando por dentro de la Academia y de dónde partimos para medir mejoras. Cada dato dice de dónde sale.</p>
     ${sis._error ? `<p class="vacio">${esc(sis._error)}</p>` : slSistema(sis)}
     ${slBase(base)}`;
+  if ($("#slLimpiarPerdidos")) $("#slLimpiarPerdidos").onclick = async () => {
+    await api("salud/perdidos/limpiar", {}, "POST");
+    aviso("Aviso de reinicio marcado como visto");
+    VISTAS.salud();
+  };
 };

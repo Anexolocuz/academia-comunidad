@@ -1,0 +1,6 @@
+{
+  "nombre": "Frontera",
+  "descripcion": "La de partida: azul petróleo sereno",
+  "claro": {"fondo": "#e8eef1", "panel": "#ffffff", "panel2": "#dce6ea", "texto": "#0f2530", "suave": "#445c69", "borde": "#bccdd5", "acento": "#0a5c74", "acento-t": "#ffffff", "bien": "#12663f", "mal": "#b3261e", "medio": "#7a4f00"},
+  "oscuro": {"fondo": "#0c1a22", "panel": "#13262f", "panel2": "#1e3642", "texto": "#e6f0f4", "suave": "#a2b9c4", "borde": "#2f4a58", "acento": "#6cc7df", "acento-t": "#04202a", "bien": "#74d3a0", "mal": "#ff9a91", "medio": "#edbd62"}
+}

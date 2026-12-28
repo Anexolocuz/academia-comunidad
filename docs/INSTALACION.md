@@ -49,16 +49,18 @@ En Windows, si no tienes Git: `winget install -e --id Git.Git` (PowerShell) y ab
 | **Linux** | `./instalar.sh` (Arch: `sudo pacman -S python` · Debian/Ubuntu: `sudo apt install python3`) |
 | **Todo automático** | Añade `--auto`: escanea, aplica lo recomendado y no pregunta (`./instalar.sh --auto`, `INSTALAR.bat --auto`) |
 
-El instalador hace cuatro cosas:
+El instalador hace esto:
 
 1. **🪄 Configuración automática** — te pregunta **sí/no** antes de escanear tu PC (sistema, procesador, memoria,
    tarjeta gráfica, servidores de IA y sus modelos, buscador SearXNG, Tailscale, Docker). Te muestra **qué puedes usar**,
    **cómo completar lo que falta** y la **configuración recomendada**, y vuelve a preguntar **sí/no** antes de
    aplicarla. El escaneo se guarda en `datos/escaneo.json` y **se borra solo a las 24 horas**. Si dices que no,
    te pregunta a mano: IA en este PC, o IA en otro PC tuyo (URL).
-2. **Perfil y acceso** — nombre de la Academia, tu nombre de perfil, y qué cuentas de Tailscale pueden entrar.
+2. **Perfil y acceso** — nombre de la Academia, tu nombre de perfil, y qué cuentas de Tailscale pueden entrar. También pregunta si quieres
+   **HTTPS en casa** para la app de Android: crea un certificado propio y te muestra la orden del cortafuegos, sin ejecutarla. Con Enter o
+   `--auto` queda apagado.
 3. **Arranque automático** — Linux: servicio de usuario systemd · Windows: acceso directo oculto en Inicio · macOS: LaunchAgent.
-4. **Celular (opcional)** — `tailscale serve` en el puerto 15443 (ver [DISPOSITIVOS.md](DISPOSITIVOS.md)).
+4. **Fuera de casa (opcional)** — `tailscale serve` en el puerto 15443 (ver [DISPOSITIVOS.md](DISPOSITIVOS.md)).
 
 Al final se abre **http://127.0.0.1:8092/** (u otro puerto si estaba ocupado).
 

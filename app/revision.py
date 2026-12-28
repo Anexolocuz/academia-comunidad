@@ -24,6 +24,8 @@ ejecutar("""CREATE TABLE IF NOT EXISTS ruta_extra (
 
 
 MAX_TEMAS, MAX_MODULOS = 5, 1   # por revisión: que la ruta crezca con lo necesario, no se infle día a día
+DIAS_LECTURAS = 90
+MAX_MOD_LECTURAS = 20
 
 
 def _clave(t):
@@ -174,6 +176,91 @@ def revisar(ctx, usuario, perfil, area_id, forzar=False):
                                                                     "agregados": previa["agregados"]}] if previa else []))[-10:]}
     kv_set(f"revision:{usuario}:{area_id}", reg)
     return {"area": area_id, "agregados": agregados, "resumen": r["resumen"], "comparacion": resumen_comp}
+
+
+def _lecturas_frescas(lecturas, ahora):
+    autos = [l for l in (lecturas or []) if isinstance(l, dict) and l.get("origen") == "auto"]
+    if not autos:
+        return bool(lecturas)
+    if any(ciencia._es_tienda(l.get("u")) for l in autos):
+        return False
+    return all((ahora - float(l.get("fecha") or 0)) < DIAS_LECTURAS * 86400 for l in autos)
+
+
+def _guardar_lecturas_area(usuario, area, nuevas_por_id):
+    """Guarda en area_extra o ruta_extra la lista de lecturas de cada módulo manteniendo curadas previas."""
+    if not nuevas_por_id:
+        return 0
+    propia = bool(area.get("usuario"))
+    if propia:
+        row = fila("SELECT datos FROM area_extra WHERE id=? AND usuario=?", (area["id"], usuario))
+        if not row:
+            return 0
+        datos = json.loads(row["datos"])
+        mods = {m["id"]: m for m in datos.get("modulos", [])}
+    else:
+        row = fila("SELECT datos FROM ruta_extra WHERE usuario=? AND area=?", (usuario, area["id"]))
+        datos = json.loads(row["datos"]) if row else {"temas": {}, "modulos": [], "lecturas": {}}
+        mods = {m["id"]: m for m in datos.get("modulos", [])}
+        datos.setdefault("lecturas", {})
+    n = 0
+    for mid, lista in nuevas_por_id.items():
+        if not lista:
+            continue
+        prev = next((m.get("lecturas") for m in area["modulos"] if m["id"] == mid), []) or []
+        curadas = [l for l in prev if l.get("origen") != "auto"]
+        urls = {l.get("u") for l in curadas}
+        combinadas = curadas + [l for l in lista if l.get("u") not in urls]
+        if propia or mid.startswith("upd"):
+            if mid in mods:
+                mods[mid]["lecturas"] = combinadas
+        else:
+            datos["lecturas"][mid] = combinadas
+        n += 1
+    if propia:
+        ejecutar("UPDATE area_extra SET datos=? WHERE id=? AND usuario=?",
+                 (json.dumps(datos, ensure_ascii=False), area["id"], usuario))
+    else:
+        ejecutar("""INSERT INTO ruta_extra(usuario,area,datos,actualizado) VALUES(?,?,?,?)
+                    ON CONFLICT(usuario,area) DO UPDATE SET datos=excluded.datos, actualizado=excluded.actualizado""",
+                 (usuario, area["id"], json.dumps(datos, ensure_ascii=False), time.time()))
+    return n
+
+
+def actualizar_lecturas(ctx, usuario, area_id, forzar=False, touched_nombres=(), perfil=None):
+    """Busca y cura libros/lecturas reales para los módulos pendientes o cambiados de la ruta."""
+    area = cur.areas(usuario).get(area_id)
+    if not area:
+        return 0
+    if perfil is None:
+        r = fila("SELECT datos FROM perfil WHERE usuario=?", (usuario,))
+        try:
+            perfil = json.loads(r["datos"]) if r else {}
+        except ValueError:
+            perfil = {}
+    idiomas = cur.idiomas_de(perfil)
+    ahora = time.time()
+    candidatos = [m for m in area["modulos"]
+                  if forzar or m["t"] in touched_nombres or not _lecturas_frescas(m.get("lecturas"), ahora)]
+    if not candidatos:
+        return 0
+    if not forzar:
+        # Prioriza módulos tocados o todavía sin lecturas antes de refrescar caducados (máx MAX_MOD_LECTURAS por pasada)
+        candidatos.sort(key=lambda m: (0 if m["t"] in touched_nombres else 1, 0 if not m.get("lecturas") else 1, m["nivel"]))
+        candidatos = candidatos[:MAX_MOD_LECTURAS]
+    nuevas = {}
+    cand_ids = {m["id"] for m in candidatos}
+    # Evita recomendar exactamente los mismos libros en varios módulos hermanos de la misma ruta
+    usados = {l.get("u") for m in area["modulos"] if m["id"] not in cand_ids
+              for l in (m.get("lecturas") or []) if isinstance(l, dict) and l.get("u")}
+    for idx, m in enumerate(candidatos, 1):
+        if ctx:
+            ctx.fase(f"Buscando libros y lecturas reales ({idx}/{len(candidatos)}): {m['t']}")
+        items = ciencia.libros_y_lecturas_modulo(ctx, area, m, max_items=4, excluir_urls=usados, idiomas=idiomas)
+        if items:
+            nuevas[m["id"]] = items
+            usados.update(x["u"] for x in items if x.get("u"))
+    return _guardar_lecturas_area(usuario, area, nuevas)
 
 
 def aplicar(usuario, area, r):

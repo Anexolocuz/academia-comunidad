@@ -369,6 +369,9 @@ def crear_chequeo(ctx, usuario, perfil):
             "JSON compacto en una sola línea.\n\n"
             + "\n\n".join(bloques))}], max_tokens=3500, temperatura=0.4, esquema=esquema_chequeo(len(temas)))
         preguntas = r["preguntas"]
+        import lecciones as lec
+        preguntas = lec.equilibrar_opciones(ctx, preguntas)
+        preguntas = lec.verificar_claves(ctx, "Chequeo semanal", preguntas, minimo=max(1, len(preguntas) // 2))
     ctx.fase("Escribiendo tu informe semanal")
     datos = analitica(usuario)
     resumen = {k: datos[k] for k in ("franjas", "metodos", "resultados", "sesiones", "semanas", "memoria",

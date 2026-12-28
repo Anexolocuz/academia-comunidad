@@ -21,6 +21,7 @@ import math
 import mimetypes
 import os
 import re
+import ssl
 import subprocess
 import sys
 import threading
@@ -51,6 +52,8 @@ import ejecucion as ejc  # noqa: E402
 import estados as est  # noqa: E402
 import lectura  # noqa: E402
 lectura.iniciar()
+import calidad  # noqa: E402
+calidad.iniciar()
 
 import curriculo as cur  # noqa: E402  (necesita la base iniciada)
 import fsrs  # noqa: E402
@@ -78,9 +81,13 @@ import nube  # noqa: E402
 import salud  # noqa: E402
 import eventos  # noqa: E402
 import metricas  # noqa: E402
+import certificado  # noqa: E402
+import vincular  # noqa: E402
+import voces  # noqa: E402
 
 salud.iniciar_tabla()
 metricas.init()   # F1: tablas de eventos y métricas
+vincular.iniciar()
 ia.ganchos.update(poner=salud.anotar, fin=salud.cerrar)   # diario de la cola: lo pendiente sobrevive a un reinicio
 
 RAIZ = Path(__file__).resolve().parent.parent
@@ -112,6 +119,7 @@ def permitidos():
 
 PERFIL_BASE = {   # perfil en blanco: cada persona elige sus áreas y metas en Ajustes
     "nombre": "", "situacion": "", "metas": "", "estilo": "",
+    "idioma_nativo": "es", "idiomas_sabe": [],
     "pesos": {},
     "nuevos_dia": 2, "tarjetas_nuevas_dia": 25, "minutos_dia": 60, "solo_lapiz": False,   # sin lápiz (iPhone): el dedo dibuja
     "dia_maxima": False,   # True = la rutina diaria deja TODAS las lecciones del día listas a máxima profundidad
@@ -123,10 +131,14 @@ def perfil_de(usuario):
     r = fila("SELECT datos FROM perfil WHERE usuario=?", (usuario,))
     p = dict(PERFIL_BASE)
     p["pesos"] = dict(PERFIL_BASE["pesos"])
+    p["idiomas_sabe"] = []
     if r:
         d = json.loads(r["datos"])
         p.update({k: v for k, v in d.items() if k != "pesos"})
         p["pesos"].update(d.get("pesos", {}))
+    p["idioma_nativo"] = cur.normalizar_idioma(p.get("idioma_nativo"), "es") or "es"
+    ids = cur.idiomas_de(p)
+    p["idiomas_sabe"] = [c for c in ids if c != p["idioma_nativo"]]
     return p
 
 
@@ -261,8 +273,22 @@ input,button{font:inherit;padding:.7rem;border-radius:10px;border:1px solid #888
 
 
 # ---------------------------------------------------------------- handler
+class _ErrorHTTP(Exception):
+    def __init__(self, codigo, mensaje):
+        super().__init__(mensaje)
+        self.codigo = codigo
+        self.mensaje = mensaje
+
+
+RUTAS_GRANDES = {"/api/cuaderno", "/api/entrega", "/api/leccion/importar"}
+MAX_CUERPO_DEFECTO = 2_000_000
+MAX_CUERPO_GRANDE = 60_000_000
+
+
 class Manejador(BaseHTTPRequestHandler):
     server_version = "Academia/" + config.VERSION
+    dispositivo = None              # celular vinculado que hace esta petición (lo pone _rutear)
+    galleta = None                  # Set-Cookie de esta respuesta
 
     def log_message(self, fmt, *args):
         pass
@@ -281,7 +307,29 @@ class Manejador(BaseHTTPRequestHandler):
         """Cuenta de Tailscale, solo si la puso `tailscale serve` (que conecta desde este PC)."""
         return self.headers.get("Tailscale-User-Login") if self.de_confianza() else None
 
+    def en_este_pc(self):
+        """La persona está en este PC: ni llega por Tailscale ni con el token de un celular vinculado."""
+        return self.dispositivo is None and not self.tailscale() and self.de_confianza()
+
+    def sentado_en_este_pc(self):
+        """Más estricto (vincular celulares): además abrió localhost, sin ningún proxy por medio. Un equipo etiquetado del
+        tailnet entra por `tailscale serve` sin cuenta y, sin esto, parecería local."""
+        nombre = (self.headers.get("Host") or "").strip().lower()
+        nombre = nombre if nombre.endswith("]") else nombre.rsplit(":", 1)[0]
+        proxy = any(k.lower().startswith(("x-forwarded-", "tailscale-")) or k.lower() == "forwarded" for k in self.headers)
+        return self.en_este_pc() and nombre in HOSTS_BASE and not proxy
+
+    def cifrada(self):
+        """¿Puede viajar un token por esta conexión? TLS propio, un proxy de este PC que recibió HTTPS, o sin salir del PC."""
+        if isinstance(self.connection, ssl.SSLSocket):
+            return True
+        if not self.de_confianza():
+            return False
+        return (self.headers.get("X-Forwarded-Proto") or "").strip().lower() == "https" or self.sentado_en_este_pc()
+
     def usuario(self):
+        if self.dispositivo:
+            return self.dispositivo["usuario"]
         login = self.tailscale()
         perm = permitidos()
         if login:
@@ -292,9 +340,17 @@ class Manejador(BaseHTTPRequestHandler):
         return config.C.get("usuario_local") or (perm[0] if perm else "local")
 
     def end_headers(self):
+        if self.galleta:
+            self.send_header("Set-Cookie", self.galleta)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "SAMEORIGIN")
         self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; "
+            "object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'",
+        )
         super().end_headers()
 
     def _comprimir(self, datos, tipo):
@@ -325,16 +381,37 @@ class Manejador(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b)
 
-    def cuerpo(self):
-        n = int(self.headers.get("Content-Length") or 0)
-        if n > 60_000_000:
-            raise ValueError("demasiado grande")
-        return json.loads(self.rfile.read(n) or b"{}") if n else {}
+    def cuerpo(self, max_bytes=MAX_CUERPO_DEFECTO):
+        crudo = self.headers.get("Content-Length")
+        try:
+            n = int(crudo) if crudo is not None and str(crudo).strip() != "" else 0
+        except ValueError:
+            raise _ErrorHTTP(400, "Content-Length inválido")
+        if n < 0:
+            raise _ErrorHTTP(400, "Content-Length inválido")
+        if n > max_bytes:
+            raise _ErrorHTTP(413, "demasiado grande")
+        self.leido = True
+        try:
+            datos = json.loads(self.rfile.read(n) or b"{}") if n else {}
+        except ValueError:
+            raise _ErrorHTTP(400, "el cuerpo no es JSON válido") from None
+        if not isinstance(datos, dict):
+            raise _ErrorHTTP(400, "se esperaba un objeto JSON")
+        return datos
 
     def archivo(self, ruta, cache=True):
         if not ruta.is_file():
             return self.texto("no existe", codigo=404)
         datos = ruta.read_bytes()
+        etag = f'"{hashlib.sha256(datos).hexdigest()[:16]}"'
+        inm = (self.headers.get("If-None-Match") or "").strip()
+        if inm and etag in {x.strip() for x in inm.split(",")}:
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "public, max-age=86400" if cache and "vendor" in str(ruta) else "no-cache")
+            self.end_headers()
+            return
         tipo = mimetypes.guess_type(str(ruta))[0] or "application/octet-stream"
         if ruta.suffix == ".webmanifest":
             tipo = "application/manifest+json"
@@ -344,13 +421,20 @@ class Manejador(BaseHTTPRequestHandler):
         if gz:
             self.send_header("Content-Encoding", "gzip")
         self.send_header("Vary", "Accept-Encoding")
+        self.send_header("ETag", etag)
         self.send_header("Content-Length", str(len(datos)))
         self.send_header("Cache-Control", "public, max-age=86400" if cache and "vendor" in str(ruta) else "no-cache")
         self.end_headers()
         self.wfile.write(datos)
 
     def _acceso(self):
-        n = min(int(self.headers.get("Content-Length") or 0), 4096)
+        try:
+            n = min(int(self.headers.get("Content-Length") or 0), 4096)
+        except ValueError:
+            n = -1
+        if n < 0:                       # read(-1) esperaría hasta que el otro equipo cierre
+            return self.texto("Content-Length inválido", codigo=400)
+        self.leido = True
         datos = urllib.parse.parse_qs(self.rfile.read(n).decode("utf-8", "replace"))
         clave = (datos.get("clave") or [""])[0]
         with _INTENTOS:                 # de a uno y con 1 s cada uno: adivinar a ciegas se vuelve inviable
@@ -368,10 +452,29 @@ class Manejador(BaseHTTPRequestHandler):
         self._rutear("GET")
 
     def do_POST(self):
-        self._rutear("POST")
+        self._con_cuerpo("POST")
 
     def do_DELETE(self):
-        self._rutear("DELETE")
+        self._con_cuerpo("DELETE")
+
+    def _con_cuerpo(self, metodo):
+        """Si se respondió sin leer el cuerpo (un rechazo), se descarta: cerrar con datos pendientes corta la conexión y la respuesta se pierde."""
+        self.leido = False
+        self._rutear(metodo)
+        if self.leido:
+            return
+        try:
+            falta = min(int(self.headers.get("Content-Length") or 0), 1 << 20)
+            self.connection.settimeout(2)
+            hasta = time.time() + 5
+            while falta > 0 and time.time() < hasta:
+                trozo = self.rfile.read1(min(falta, 65536))
+                if not trozo:
+                    break
+                falta -= len(trozo)
+        except (OSError, ValueError):
+            pass
+        self.close_connection = True
 
     def _rutear(self, metodo):
         u = urllib.parse.urlparse(self.path)
@@ -380,8 +483,23 @@ class Manejador(BaseHTTPRequestHandler):
         # 1) Host conocido (contra DNS rebinding: una web maliciosa que apunte su dominio a 127.0.0.1)
         if not host_permitido(self.headers.get("Host", "")):
             return self.texto("Host no permitido. Añádelo en «hosts_permitidos» si es tuyo.", codigo=421)
-        # 2) Equipos que no son este PC: con la clave de acceso o nada
-        if not self.de_confianza() and not self.con_clave():
+        # 1b) Celular vinculado: su token manda. Uno inválido o revocado nunca cae al acceso local ni al de la clave.
+        self.dispositivo = self.galleta = None
+        canje = (metodo, ruta) == ("POST", "/api/vincular/canjear")
+        token = None if canje else vincular.token_de(self.headers)
+        if token:
+            if not self.cifrada():
+                return self.json({"error": "el token de un dispositivo solo se acepta por HTTPS"}, 403)
+            disp = vincular.validar(token)
+            perm = permitidos()
+            if not disp or (perm and disp["usuario"] not in perm):
+                self.galleta = vincular.cookie("")
+                return self.json({"error": "dispositivo no vinculado o revocado"}, 401)
+            if self.tailscale() and self.tailscale() != disp["usuario"]:
+                return self.json({"error": "este dispositivo está vinculado a otro perfil"}, 403)
+            self.dispositivo = disp
+        # 2) Equipos que no son este PC: vinculados, con la clave de acceso o nada (salvo canjear un código, que exige HTTPS)
+        if not self.de_confianza() and not self.dispositivo and not (canje and self.cifrada()) and not self.con_clave():
             if ruta == "/acceso" and metodo == "POST" and config.C.get("clave_acceso"):
                 return self._acceso()
             if not config.C.get("clave_acceso"):
@@ -390,14 +508,25 @@ class Manejador(BaseHTTPRequestHandler):
             if ruta.startswith("/api/"):
                 return self.json({"error": "falta la clave de acceso"}, 401)
             return self.texto(PAGINA_CLAVE.replace("{AVISO}", ""), "text/html; charset=utf-8", 401)
-        # 3) Escrituras: solo JSON y del mismo origen (contra CSRF desde otras páginas abiertas en tu navegador)
+        # 3) Escrituras: JSON / mismo origen y comprobación Sec-Fetch / X-Academia para navegadores (contra CSRF)
         if metodo in ("POST", "DELETE") and ruta.startswith("/api/"):
             tipo = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            host = (self.headers.get("Host") or "").lower()
             origen = self.headers.get("Origin")
-            if int(self.headers.get("Content-Length") or 0) and tipo != "application/json":
-                return self.json({"error": "solo se acepta JSON"}, 415)
-            if origen and urllib.parse.urlparse(origen).netloc.lower() != (self.headers.get("Host") or "").lower():
+            referer = self.headers.get("Referer")
+            sec_fetch = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+            if sec_fetch and sec_fetch not in ("same-origin", "none"):
                 return self.json({"error": "origen no permitido"}, 403)
+            if origen and urllib.parse.urlparse(origen).netloc.lower() != host:
+                return self.json({"error": "origen no permitido"}, 403)
+            if not origen and referer and urllib.parse.urlparse(referer).netloc.lower() != host:
+                return self.json({"error": "origen no permitido"}, 403)
+            tiene_cl = bool((self.headers.get("Content-Length") or "").strip() not in ("", "0"))
+            es_nav = bool(origen or referer or sec_fetch or self.headers.get("Cookie"))
+            if tiene_cl and tipo != "application/json":
+                return self.json({"error": "solo se acepta JSON"}, 415)
+            if es_nav and tipo != "application/json" and self.headers.get("X-Academia") != "1":
+                return self.json({"error": "petición no autorizada"}, 403)
         usuario = self.usuario()
         if usuario is None:
             return self.texto("Cuenta de Tailscale no autorizada para la Academia.", codigo=403)
@@ -421,10 +550,13 @@ class Manejador(BaseHTTPRequestHandler):
                 if m and metodo == "GET":
                     return img_entrega(self, usuario, int(m.group(1)))
                 return self.json({"error": "ruta desconocida"}, 404)
-            datos = self.cuerpo() if metodo in ("POST", "DELETE") else {}
+            max_b = MAX_CUERPO_GRANDE if ruta in RUTAS_GRANDES else MAX_CUERPO_DEFECTO
+            datos = self.cuerpo(max_b) if metodo in ("POST", "DELETE") else {}
             res = fn(usuario, q, datos, self)
             if res is not None:
                 self.json(res)
+        except _ErrorHTTP as e:
+            return self.json({"error": e.mensaje}, e.codigo)
         except (BrokenPipeError, ConnectionResetError):
             return   # la persona cerró la pestaña o cambió de vista antes de recibir la respuesta: no es un fallo
         except Exception as e:
@@ -452,11 +584,15 @@ def trabajo_json(t):
 # ------------------------------------------------------------- perfil/hoy
 @ruta("GET", "/api/yo")
 def r_yo(usuario, q, d, h):
-    return {"usuario": usuario, "perfil": perfil_de(usuario),
-            "local": not h.tailscale() and h.de_confianza(), "perfiles": permitidos(),
+    p = perfil_de(usuario)
+    return {"usuario": usuario, "perfil": p,
+            "local": h.en_este_pc(),
+            # elegir perfil solo existe en el propio PC; por Tailscale cada quien ve únicamente su cuenta
+            "perfiles": permitidos() if h.en_este_pc() else [usuario],
             "areas": sorted(cur.areas_de(usuario)),
-            "prioridad": {a: cur.peso(x, perfil_de(usuario)["pesos"], usuario, cur.areas_de_metas(usuario))
+            "prioridad": {a: cur.peso(x, p["pesos"], usuario, cur.areas_de_metas(usuario))
                           for a, x in cur.areas(usuario).items() if a in cur.areas_de(usuario)},
+            "idiomas_catalogo": cur.IDIOMAS_CATALOGO,
             "hora_diaria": "%02d:%02d" % hora_diaria(), "chequeo_dia": an.dia_chequeo(usuario), "diaria_ultima": kv_get("diaria_ultima", 0),
             "wpm": lectura.wpm_base(usuario)}
 
@@ -469,6 +605,14 @@ def r_perfil(usuario, q, d, h):
               "sesion_corta"):
         if k in d:
             p[k] = d[k]
+    if "idioma_nativo" in d:
+        p["idioma_nativo"] = cur.normalizar_idioma(d["idioma_nativo"], p["idioma_nativo"]) or "es"
+    if "idiomas_sabe" in d:
+        brutos = d["idiomas_sabe"] if isinstance(d["idiomas_sabe"], (list, str)) else []
+        sabe = cur.idiomas_de({"idioma_nativo": p["idioma_nativo"], "idiomas_sabe": brutos})
+        p["idiomas_sabe"] = [c for c in sabe if c != p["idioma_nativo"]][:12]
+    elif "idioma_nativo" in d:
+        p["idiomas_sabe"] = [c for c in p.get("idiomas_sabe", []) if c != p["idioma_nativo"]]
     if isinstance(d.get("pesos"), dict):
         p["pesos"].update({k: max(0, min(3, int(v))) for k, v in d["pesos"].items()})
     if isinstance(d.get("regiones"), dict):
@@ -530,21 +674,21 @@ def r_hoy(usuario, q, d, h):
     hay_tarjetas = bool(fila("SELECT 1 FROM tarjeta WHERE usuario=? AND estabilidad IS NOT NULL", (usuario,)))
     pendiente = next((t for t in temas if not t["hecho"]), None)
     if abierto:
-        sig = {"ir": f"chequeo/{abierto['id']}", "titulo": "🧪 Haz tu chequeo semanal", "por_que": "10-15 min: muestra qué olvidaste para recuperarlo antes de que cueste más."}
+        sig = {"ir": f"chequeo/{abierto['id']}", "titulo": "Haz tu chequeo semanal", "por_que": "10-15 min: muestra qué olvidaste para recuperarlo antes de que cueste más."}
     elif not pulso_hecho and hay_tarjetas:
-        sig = {"ir": "pulso", "titulo": "⚡ Pulso de 1-2 min", "por_que": "5 tarjetas para calentar: recuperar algo antes de lo nuevo fija ambos."}
+        sig = {"ir": "pulso", "titulo": "Pulso de 1-2 min", "por_que": "5 tarjetas para calentar: recuperar algo antes de lo nuevo fija ambos."}
     elif venc >= 15:
-        sig = {"ir": "repasar", "titulo": f"🔁 Repasa {venc} tarjetas vencidas", "por_que": "Están a punto de olvidarse: repasarlas hoy cuesta segundos; mañana, reaprender."}
+        sig = {"ir": "repasar", "titulo": f"Repasa {venc} tarjetas vencidas", "por_que": "Están a punto de olvidarse: repasarlas hoy cuesta segundos; mañana, reaprender."}
     elif pendiente:
-        sig = {"ir": f"tema/{pendiente['id']}", "titulo": ("♻️ " if pendiente["tipo"] == "recuperar" else "📖 ") + pendiente["t"],
+        sig = {"ir": f"tema/{pendiente['id']}", "titulo": pendiente["t"],
                "por_que": pendiente.get("motivo") or "El tema que más rinde ahora según tu prioridad, tus metas y lo que desbloquea."}
     elif venc:
-        sig = {"ir": "repasar", "titulo": f"🔁 Repasa {venc} tarjetas", "por_que": "Lo nuevo de hoy está hecho: cierra con repaso."}
+        sig = {"ir": "repasar", "titulo": f"Repasa {venc} tarjetas", "por_que": "Lo nuevo de hoy está hecho: cierra con repaso."}
     elif not temas:
-        sig = {"ir": "objetivos", "titulo": "🎯 Crea una meta de aprendizaje",
+        sig = {"ir": "objetivos", "titulo": "Crea una meta de aprendizaje",
                "por_que": "Aún no hay temas para ti: escribe qué quieres lograr y la IA arma la ruta con todo lo necesario."}
     else:
-        sig = {"ir": "", "titulo": "🎉 Hoy está hecho", "por_que": "Descansar y dormir también consolidan lo aprendido. Si te sobra energía: ➕ Otra sesión."}
+        sig = {"ir": "", "titulo": "Hoy está hecho", "por_que": "Descansar y dormir también consolidan lo aprendido. Si te sobra energía: «Otra sesión»."}
     pruebas_listas = fila("SELECT COUNT(*) n FROM prueba_nivel WHERE usuario=? AND estado='lista'", (usuario,))["n"]
     eventos.sugerencia(usuario, sig["ir"], sig["titulo"])   # F1: para medir después si la sigue o la ignora
     return {"temas": temas, "repaso": {"vencidas": venc, "nuevas": nuevas, "hechas_hoy": hechos}, "siguiente": sig,
@@ -571,15 +715,15 @@ def _sesion_corta(perfil, venc, nuevas, pendiente, pulso_hecho, hay_tarjetas):
         return None
     pasos, usado = [], 0
     if not pulso_hecho and hay_tarjetas and m >= 6:
-        pasos.append({"ir": "pulso", "titulo": "⚡ Pulso: 5 tarjetas para calentar", "min": 2})
+        pasos.append({"ir": "pulso", "titulo": "Pulso: 5 tarjetas para calentar", "min": 2})
         usado += 2
     reserva = 4 if pendiente and m >= 8 else 0
     n = min(venc + nuevas, max(0, (m - usado - reserva) * 60 // 25))
     if n:
-        pasos.append({"ir": "repasar", "titulo": f"🔁 Repasar {n} tarjetas", "min": max(1, round(n * 25 / 60))})
+        pasos.append({"ir": "repasar", "titulo": f"Repasar {n} tarjetas", "min": max(1, round(n * 25 / 60))})
         usado += pasos[-1]["min"]
     if pendiente and m - usado >= 3:
-        pasos.append({"ir": f"tema/{pendiente['id']}", "titulo": f"📖 Una parte de «{pendiente['t']}»",
+        pasos.append({"ir": f"tema/{pendiente['id']}", "titulo": f"Una parte de «{pendiente['t']}»",
                       "min": m - usado})
         usado = m
     return {"minutos": m, "pasos": pasos, "total": usado}
@@ -616,13 +760,35 @@ def _lista(usuario, tid, maxima):
     return not t or bool(cur.areas(usuario)[t["area"]].get("idioma"))
 
 
+def _qa_en_cola(usuario, tid):
+    return next((x for x in ia.cola.trabajos.values() if x.tipo == "qa" and x.usuario == usuario
+                 and x.etiqueta == f"tema:{tid}" and x.estado in ("cola", "corriendo", "conflicto")), None)
+
+
+def _con_reglas(r, usuario, tid):
+    """Control de calidad sin IA de una lección recién escrita (`qa_reglas`): solo anota hallazgos, nunca la cambia ni la
+    hace fallar. Devuelve `r` para encadenarlo con el generador."""
+    if config.C.get("qa_reglas", True):
+        try:
+            calidad.revisar_reglas(usuario, tid)
+        except Exception:
+            traceback.print_exc()
+    return r
+
+
 def _leccion_y_rapida(ctx, tid, usuario, perfil, maxima):
-    """Lección del plan; detrás, su vista previa (si la persona no termina las completas) y el contraste de sus
-    afirmaciones con fuentes verificadas (`verificar_lecciones`)."""
+    """Lección del plan; detrás, su vista previa (si la persona no termina las completas), el control de calidad
+    y el contraste de sus afirmaciones con fuentes verificadas (`verificar_lecciones`)."""
     r = lec.generar_leccion(ctx, tid, usuario, perfil, False, maxima)
     try:
         if aa.formato(usuario)["recomendado"] == "esencial":
             aa.preparar_rapida(usuario, perfil, tid, 1)
+        if config.C.get("qa_reglas", True):
+            calidad.revisar_reglas(usuario, tid)
+        if int(config.C.get("qa_local") or 0) == 1 and not _qa_en_cola(usuario, tid):
+            ia.nuevo("qa", lambda c: calidad.qa_local(c, usuario, tid), 3, usuario, f"tema:{tid}")
+        if int(config.C.get("qa_externo") or 0) > 0:
+            calidad.encolar_externo(usuario, tid)
         if config.C.get("verificar_lecciones"):
             encolar_verificacion(usuario, tid, 2)
     except Exception:
@@ -924,34 +1090,45 @@ def r_reporte_ia(usuario, q, d, h):
 
 # ------------------------------------------------------------ cola de la IA
 # Trabajos de contenido común (noticias, síntesis, mercado…) se ven tal cual; los de otra persona, sin detalles.
-COMUNES = {"noticias", "sintesis", "comparar", "explicar", "a_fondo", "lectura", "ciencia", "mercado"}
+COMUNES = {"noticias", "sintesis", "comparar", "voces", "explicar", "a_fondo", "lectura", "ciencia", "mercado"}
 NOMBRE_TRABAJO = {
     "leccion": "📖 Lección", "tarea": "🏋️ Tarea de práctica", "objetivo": "🎯 Plan de meta", "area": "📚 Área completa",
     "chequeo": "🧪 Chequeo semanal", "reporte": "📄 Reporte", "prueba": "📝 Prueba de nivel", "tutor": "💬 Tutor",
     "corregir": "✅ Corrección", "entrega": "✅ Corrección de entrega", "apunte": "✍️ Evaluación de apuntes",
     "noticias": "🌍 Análisis de noticias", "sintesis": "🧭 Síntesis de noticias", "comparar": "🔎 Comparar fuentes",
+    "voces": "🗣️ Voces de una noticia",
     "explicar": "🔎 Noticia a fondo", "lectura": "🈶 Lectura en idioma", "ciencia": "🔬 Consultas científicas",
     "mercado": "📈 Referente del mercado", "a_fondo": "🌍 Noticia a fondo",
     "verificar": "🔎 Contrastar fuentes", "ruta": "🔄 Actualizar una ruta", "ramas": "🌳 Mapa de sub-ramas",
     "ideas": "🚀 Ideas en la frontera", "presentacion": "🎤 Preparar presentación", "pares": "🧑‍⚖️ Revisión de pares", "frontera": "🔭 Frontera de una meta", "paper": "📄 Lectura guiada de paper", "aporte": "💡 Evaluar tu aporte",
     "reexplicar": "🔄 Explicación de otra forma", "externo": "📥 Lo que estudiaste fuera", "aportada": "📎 Analizar una fuente que aportaste", "rapida": "⚡ Ruta rápida",
-    "codigo": "💻 Ejercicio de código", "diferida": "🧬 Prueba diferida", "pronostico": "💹 Pronóstico de una acción", "relaciones": "💹 Mapa de una acción", "acciones": "💹 Acciones vigiladas",
+    "codigo": "💻 Ejercicio de código", "diferida": "🧬 Prueba diferida", "pronostico": "💹 Pronóstico de una acción", "relaciones": "💹 Mapa de una acción", "clasificar_acciones": "🏷️ Clasificar acciones", "acciones": "💹 Acciones vigiladas",
 }
 
 
 def trabajo_visible(t, usuario, pos=0):
-    """Cómo ve un trabajo de la cola esta persona: los suyos con detalle, los comunes tal cual,
-    los de otra persona solo como «otra persona» (sin tema ni fase)."""
+    """Cómo ve un trabajo de la cola esta persona: los suyos con detalle; los comunes de la rutina, tal cual; los comunes
+    que pidió otra persona, solo el tipo (el detalle diría qué estudia o qué lee); lo demás, «otra persona»."""
     base_ = {"estado": t.estado, "pos": pos, "fondo": t.prioridad > 0,
              "espera_hasta": t.no_antes if t.no_antes > time.time() else None, "creado": t.creado}
     if t.tipo in COMUNES or t.usuario == usuario:
-        detalle = t.etiqueta
+        ajeno = t.usuario not in (None, usuario)
+        detalle = "" if ajeno else t.etiqueta
         if t.tipo == "leccion" and t.usuario == usuario:
             tt = cur.tema(t.etiqueta, usuario)
             detalle = tt["t"] if tt else t.etiqueta
-        return base_ | {"tipo": NOMBRE_TRABAJO.get(t.tipo, t.tipo), "detalle": str(detalle or ""), "fase": t.fase,
+        return base_ | {"tipo": NOMBRE_TRABAJO.get(t.tipo, t.tipo), "detalle": str(detalle or ""), "fase": "" if ajeno else t.fase,
                         "id": t.id if t.usuario == usuario else None, "mio": t.usuario == usuario, "comun": t.tipo in COMUNES}
     return base_ | {"tipo": "🔒 Tarea de otra persona", "detalle": "", "fase": "", "id": None, "mio": False, "comun": False}
+
+
+def _trabajo_para(t, usuario):
+    """Un trabajo común tal como se le entrega a `usuario`. Si lo pidió otra persona: se puede esperar, sin ver nada suyo."""
+    if t.usuario in (None, usuario):
+        return t.publico()
+    return ia.Trabajo(t.tipo, None).publico() | {
+        "id": t.id, "estado": t.estado, "error": "La tarea falló: vuelve a pedirla." if t.estado == "error" else None,
+        "pos": ia.cola.posicion(t) if t.estado == "cola" else 0}
 
 
 def estado_ia(usuario=None):
@@ -967,9 +1144,9 @@ def estado_ia(usuario=None):
 def es_admin(h, usuario):
     """Puede cambiar la configuración: quien está en el propio PC, o las cuentas administradoras
     (por defecto la primera cuenta permitida = el dueño), también desde el celular."""
-    if not h.tailscale() and h.de_confianza():
+    if h.en_este_pc():
         return True
-    if not h.tailscale():
+    if h.dispositivo or not h.tailscale():
         return False                    # otro equipo de la red con la clave: usa la Academia, no la administra
     admins = config.C.get("administradores")
     if admins is None:
@@ -978,10 +1155,18 @@ def es_admin(h, usuario):
     return usuario in admins
 
 
+# Lo único que ve quien no administra (ni direcciones, ni rutas de archivos, ni las cuentas de los demás)
+CONFIG_VISIBLE = ("nombre", "modo", "modelo", "modelo_ligero", "trabajos_paralelos", "fondo_a_la_vez", "trabajos_nube",
+                  "colas_separadas", "cola_rapida", "cola_larga", "cola_rapida_min", "colas_ayudan",
+                  "lecciones_adelantadas", "noticias_a_fondo_por_persona", "permitir_interrumpir", "practica_codigo")
+
+
 @ruta("GET", "/api/config")
 def r_config(usuario, q, d, h):
-    c = dict(config.C)
-    c["editable"] = es_admin(h, usuario)
+    if not es_admin(h, usuario):        # lista de lo permitido: lo que se agregue a la configuración no se filtra solo
+        return {k: config.C.get(k) for k in CONFIG_VISIBLE} | {"editable": False}
+    c = {k: v for k, v in config.C.items() if k != "clave_acceso"}
+    c["editable"] = True
     c["presets"] = config.PRESETS
     c["archivo"] = str(config.ARCHIVO)
     c["datos"] = str(config.DATOS)
@@ -1063,7 +1248,17 @@ def r_config_guardar(usuario, q, d, h):
     if not es_admin(h, usuario):
         return {"error": "Solo el administrador de esta Academia puede cambiar la IA."}
     validas = {"modo", "ia_url", "modelo", "modelo_ligero", "searx_url", "aigate_url", "permitir_interrumpir", "nombre",
-               "trabajos_paralelos", "fondo_a_la_vez", "trabajos_nube", "noticias_a_fondo_por_persona", "lecciones_adelantadas", "regiones_por_defecto"}
+               "trabajos_paralelos", "fondo_a_la_vez", "trabajos_nube", "noticias_a_fondo_por_persona", "lecciones_adelantadas",
+               "colas_separadas", "cola_rapida", "cola_larga", "cola_rapida_min", "colas_ayudan",
+               "regiones_por_defecto", "qa_reglas", "qa_local", "qa_externo", "qa_externo_cmd"}
+    if "qa_reglas" in d:
+        d["qa_reglas"] = bool(d["qa_reglas"])
+    if "qa_local" in d:
+        d["qa_local"] = 1 if int(d["qa_local"] or 0) >= 1 else 0
+    if "qa_externo" in d:
+        d["qa_externo"] = max(0, min(4, int(d["qa_externo"] or 0)))
+    if "qa_externo_cmd" in d:
+        d["qa_externo_cmd"] = d["qa_externo_cmd"] if d["qa_externo_cmd"] in ("claude", "agy") else "claude"
     if "lecciones_adelantadas" in d:
         d["lecciones_adelantadas"] = max(0, min(6, int(d["lecciones_adelantadas"] or 0)))
     if "noticias_a_fondo_por_persona" in d:
@@ -1079,8 +1274,74 @@ def r_config_guardar(usuario, q, d, h):
         d["trabajos_paralelos"] = max(0, min(ia.MAX_PARALELOS, int(1 if v is None or v == "" else v)))
     if "fondo_a_la_vez" in d:
         d["fondo_a_la_vez"] = max(0, min(ia.MAX_PARALELOS, int(d["fondo_a_la_vez"] or 0)))
+    for k in ("colas_separadas", "colas_ayudan"):
+        if k in d:
+            d[k] = bool(d[k])
+    for k, minimo, maximo, defecto in (("cola_rapida", 0, ia.MAX_PARALELOS, 1), ("cola_larga", 0, ia.MAX_PARALELOS, 1),
+                                       ("cola_rapida_min", 1, 240, 10)):
+        if k in d:
+            v = d[k]
+            d[k] = max(minimo, min(maximo, int(defecto if v is None or v == "" else v)))
     config.C = config.guardar({k: v for k, v in d.items() if k in validas})
-    return {"ok": True, "config": config.C}
+    return {"ok": True, "config": {k: v for k, v in config.C.items() if k != "clave_acceso"}}
+
+
+# ------------------------------------------------------------- vincular celulares
+SOLO_PC = "Vincula y revoca celulares desde este PC, abriendo la Academia en http://localhost:%s" % PUERTO
+
+
+def perfiles_vinculables(usuario):
+    return permitidos() or [usuario]
+
+
+@ruta("GET", "/api/vincular")
+def r_vincular(usuario, q, d, h):
+    if not h.sentado_en_este_pc():
+        return {"disponible": False, "motivo": SOLO_PC}
+    return {"disponible": True, "perfiles": perfiles_vinculables(usuario), "perfil": usuario,
+            "direcciones": vincular.direcciones(), "dispositivos": vincular.lista()}
+
+
+@ruta("POST", "/api/vincular/codigo")
+def r_vincular_codigo(usuario, q, d, h):
+    if not h.sentado_en_este_pc():
+        return {"error": SOLO_PC}
+    perfil = str(d.get("perfil") or usuario)
+    if perfil not in perfiles_vinculables(usuario):
+        return {"error": "ese perfil no existe en esta Academia"}
+    if vincular.activos() >= vincular.MAX_DISPOSITIVOS:
+        return {"error": "hay demasiados dispositivos vinculados: revoca los que ya no uses"}
+    dirs = vincular.direcciones()
+    if not dirs:
+        return {"error": "No hay ninguna dirección cifrada para el celular. Activa Tailscale (ver docs/DISPOSITIVOS.md)."}
+    codigo, vence = vincular.crear_codigo(perfil)
+    fp = vincular.huella()
+    return {"enlace": vincular.enlace(codigo, dirs, fp), "codigo": codigo, "vence": vence, "perfil": perfil,
+            "direcciones": dirs, "huella": fp}
+
+
+@ruta("POST", "/api/vincular/canjear")
+def r_vincular_canjear(usuario, q, d, h):
+    if not h.cifrada():
+        return {"error": "el canje solo se acepta por HTTPS"}
+    token, disp = vincular.canjear(d.get("codigo"), d.get("nombre"))
+    perm = permitidos()
+    if disp and ((h.tailscale() and h.tailscale() != disp["usuario"]) or (perm and disp["usuario"] not in perm)):
+        vincular.revocar(disp["id"])        # el código se gasta igual: no sirve para seguir probando
+        raise _ErrorHTTP(403, "ese código es de otro perfil: genera uno para esta cuenta")
+    if not token:
+        raise _ErrorHTTP(403, "código inválido, vencido o ya usado: genera otro en el PC")
+    h.galleta = vincular.cookie(token)
+    return {"ok": True, "token": token, "dispositivo": disp}
+
+
+@ruta("POST", "/api/vincular/revocar")
+def r_vincular_revocar(usuario, q, d, h):
+    if not h.sentado_en_este_pc():
+        return {"error": SOLO_PC}
+    if not vincular.revocar(d.get("id")):
+        return {"error": "ese dispositivo no existe o ya estaba revocado"}
+    return {"ok": True, "dispositivos": vincular.lista()}
 
 
 # ------------------------------------------------------------- auto-escaneo (se borra solo a las 24 h)
@@ -1114,7 +1375,7 @@ def r_escaneo_aplicar(usuario, q, d, h):
     if not g:
         return {"error": "No hay un escaneo reciente (se borran a las 24 h). Vuelve a escanear."}
     config.C = config.guardar(g["recomendacion"]["config"])
-    return {"ok": True, "config": config.C}
+    return {"ok": True, "config": {k: v for k, v in config.C.items() if k != "clave_acceso"}}
 
 
 @ruta("DELETE", "/api/escaneo")
@@ -1409,6 +1670,14 @@ def r_cola(usuario, q, d, h):
     for v, t in zip(trabajos, lista):
         if t.id in eta:
             v["eta_inicio"], v["eta_fin"] = eta[t.id]
+    colas = None
+    if ia.colas_separadas():
+        rapida, larga = ia.tamano_colas()
+        colas = {"rapida": rapida, "larga": larga, "min": config.C.get("cola_rapida_min") or 10}
+        dur = ia.duraciones()
+        for v, t in zip(trabajos, lista):
+            if v["mio"] or v["comun"]:      # de lo ajeno no se dice ni si es corto o largo
+                v["cola"] = ia.clase(t, dur)
     adm = es_admin(h, usuario)
     esperan = [t for t in lista if t.estado == "cola"]
     for v, t in zip(trabajos, lista):   # reordenar: solo lo que espera, y solo lo propio (el administrador, todo)
@@ -1428,7 +1697,7 @@ def r_cola(usuario, q, d, h):
     mias = [eta[t.id][1] for t in lista if t.id in eta and t.usuario == usuario]
     return {"ia": estado_ia(usuario) | {"otros": ia.otros_modelos()}, "trabajos": trabajos,
             "eta_todo": max((x[1] for x in eta.values()), default=0), "eta_mias": max(mias, default=0),
-            "fondo_a_la_vez": ia.fondo_a_la_vez(),
+            "fondo_a_la_vez": ia.fondo_a_la_vez(), "colas": colas,
             "recientes": [trabajo_visible(t, usuario) | {"terminado": t.terminado, "error": t.error} for t in recientes],
             "fallidos": [trabajo_visible(t, usuario) | {"id": t.id, "terminado": t.terminado, "error": t.error,
                                                          "reintentos": getattr(t, "reintentos", 0)} for t in fallidos],
@@ -1505,8 +1774,12 @@ def foto_salud():
          "diaria": {"programada": ultima_hora_programada(ahora), "ultima": kv_get("diaria_ultima", 0),
                     "inicio": d.get("inicio"), "fin": d.get("fin"), "error": d.get("error")},
          "cola": salud.resumen_cola(trabajos, ahora, perdidos=len(salud.perdidos_visibles())),
+         "perdidos_detalle": salud.perdidos_visibles(),
          "reinicio": kv_get("cola_reinicio"),
-         "sistema": sistema, "ia": {"alcanzable": ia_ok, "modelo": str(ia.MODELO), "cargados": ia.modelos_cargados()},
+         "codigo_pendiente": salud.codigo_pendiente_reinicio(INICIO, config.RAIZ),
+         "sistema": sistema, "ia": {"alcanzable": ia_ok, "modelo": str(ia.MODELO),
+                                      "modelo_disponible": ia.modelo_disponible() if ia_ok else None,
+                                      "cargados": ia.modelos_cargados(), "ultimo_error": ia.ultimo_error},
          "api": {"configurada": bool(nube.configurada()), "gastado_mes_usd": nube.gastado()},
          "base_datos": salud.foto_base_datos(base.RUTA_DB), "disco_libre_gb": salud.disco_libre_gb(config.DATOS)}
     f["problemas"] = salud.evaluar(f)
@@ -1521,6 +1794,13 @@ def r_salud(usuario, q, d, h):
     if not es_admin(h, usuario):
         return {"error": "el tablero de salud es solo del administrador"}
     return foto_salud()
+
+
+@ruta("POST", "/api/salud/perdidos/limpiar")
+def r_salud_perdidos_limpiar(usuario, q, d, h):
+    if not es_admin(h, usuario):
+        return {"error": "solo el administrador"}
+    return {"ok": True, "limpiados": salud.limpiar_perdidos()}
 
 
 @ruta("GET", "/api/salud/linea_base")
@@ -1627,7 +1907,39 @@ def r_tema(usuario, q, d, h):
             "tarjetas": fila("SELECT COUNT(*) n FROM tarjeta WHERE usuario=? AND tema=?", (usuario, tid))["n"],
             "formato": aa.formato(usuario), "partes": aa.partes_de(usuario, tid),
             "verificacion": vf.de(usuario, f"tema:{tid}"),
-            "verificando": _verif_en_cola(usuario, f"tema:{tid}") is not None}
+            "verificando": _verif_en_cola(usuario, f"tema:{tid}") is not None,
+            "calidad": calidad.hallazgos(usuario, tid)}
+
+
+@ruta("GET", "/api/calidad")
+def r_calidad(usuario, q, d, h):
+    tid = q.get("tema") or None
+    hs = calidad.hallazgos(usuario, tid)
+    resumen = {}
+    for x in hs:
+        resumen[x["tipo"]] = resumen.get(x["tipo"], 0) + 1
+    return {"hallazgos": hs, "resumen": resumen}
+
+
+@ruta("POST", "/api/leccion/ejercicios")
+def r_leccion_ejercicios(usuario, q, d, h):
+    """Regenera SOLO el quiz y las tarjetas de una lección ya escrita, sin reescribir las partes."""
+    tid = str(d.get("tema") or "")
+    t = cur.tema(tid, usuario)
+    lecc = fila("SELECT contenido FROM leccion WHERE usuario=? AND tema=? AND completa!=0", (usuario, tid))
+    if not t or not lecc:
+        return {"error": "la lección aún no está completa"}
+    area = cur.areas(usuario)[t["area"]]
+    def correr(ctx):
+        ej = lec.generar_ejercicios(ctx, t, area, lecc["contenido"])
+        ejecutar("UPDATE leccion SET ejercicios=? WHERE usuario=? AND tema=?",
+                 (json.dumps(ej, ensure_ascii=False), usuario, tid))
+        if config.C.get("qa_reglas", True):
+            calidad.revisar_reglas(usuario, tid)
+        return {"tema": tid, "quiz": len(ej.get("quiz") or []), "tarjetas": len(ej.get("tarjetas") or [])}
+    tr = ia.nuevo("leccion", correr, 0, usuario, tid)
+    tr.permiso = d.get("permiso")
+    return trabajo_json(tr)
 
 
 @ruta("POST", "/api/leccion")
@@ -1652,9 +1964,9 @@ def r_leccion(usuario, q, d, h):
     maxima = bool(d.get("maxima")) or (bool(perfil.get("dia_maxima")) and not d.get("forzar") and not fila(
         "SELECT 1 FROM leccion WHERE usuario=? AND tema=? AND completa!=0", (usuario, tid)))
     if modo == "comparar":   # 🔄 compara con fuentes nuevas y reescribe solo las partes que cambian
-        t = ia.nuevo("leccion", lambda ctx: lec.actualizar_leccion(ctx, tid, usuario, perfil), 0, usuario, tid)
+        t = ia.nuevo("leccion", lambda ctx: _con_reglas(lec.actualizar_leccion(ctx, tid, usuario, perfil), usuario, tid), 0, usuario, tid)
     else:
-        t = ia.nuevo("leccion", lambda ctx: lec.generar_leccion(ctx, tid, usuario, perfil, d.get("forzar"), maxima),
+        t = ia.nuevo("leccion", lambda ctx: _con_reglas(lec.generar_leccion(ctx, tid, usuario, perfil, d.get("forzar"), maxima), usuario, tid),
                      0, usuario, tid)
     t.modo = modo
     t.permiso = d.get("permiso")
@@ -1671,7 +1983,7 @@ def profundizar_lecciones(usuario, limite=None, prioridad=1):
         if not cur.tema(tid, usuario) or any(x.tipo == "leccion" and x.etiqueta == tid and x.usuario == usuario and x.estado in ("cola", "corriendo", "conflicto")
                                              for x in ia.cola.trabajos.values()):
             continue
-        ia.nuevo("leccion", lambda ctx, tid=tid: lec.generar_leccion(ctx, tid, usuario, perfil, True), prioridad, usuario, tid)
+        ia.nuevo("leccion", lambda ctx, tid=tid: _con_reglas(lec.generar_leccion(ctx, tid, usuario, perfil, True), usuario, tid), prioridad, usuario, tid)
         n += 1
     return n
 
@@ -1716,7 +2028,7 @@ def r_modulo_preparar(usuario, q, d, h):
         v = fila("SELECT version, completa FROM leccion WHERE usuario=? AND tema=?", (usuario, tid))
         if (v and (v["version"] or 1) >= lec.VERSION_MAXIMA and v["completa"] != 0) or _leccion_en_cola(tid, usuario):
             continue
-        ia.nuevo("leccion", lambda ctx, tid=tid: lec.generar_leccion(ctx, tid, usuario, perfil, True, True), 1, usuario, tid)
+        ia.nuevo("leccion", lambda ctx, tid=tid: _con_reglas(lec.generar_leccion(ctx, tid, usuario, perfil, True, True), usuario, tid), 1, usuario, tid)
         n += 1
     return {"encoladas": n, "temas": len(tids)}
 
@@ -1782,6 +2094,8 @@ def r_trabajo(usuario, q, d, h):
     t = ia.cola.trabajos.get(q.get("id", ""))
     if t and t.usuario in (None, usuario):   # solo los propios
         return t.publico()
+    if t and t.tipo in COMUNES:
+        return _trabajo_para(t, usuario)
     return ia.resultado_guardado(q.get("id", ""), usuario) or {"estado": "desconocido"}
 
 
@@ -1818,7 +2132,7 @@ def r_visto(usuario, q, d, h):
     lecc = fila("SELECT ejercicios FROM leccion WHERE usuario=? AND tema=?", (usuario, d["tema"]))
     n = 0
     if lecc and d.get("tarjetas", True):
-        ej = json.loads(lecc["ejercicios"] or "{}")
+        ej = json.loads(lecc["ejercicios"] or "{}") or {}
         a = cur.areas(usuario)[t["area"]]
         n = agregar_tarjetas(usuario, ej.get("tarjetas", []), d["tema"], t["area"], a.get("idioma"))
     return {"ok": True, "tarjetas": n}
@@ -2041,9 +2355,11 @@ def recalificar_prueba(usuario, pid):
 
 @ruta("GET", "/api/recomendaciones")
 def r_recomendaciones(usuario, q, d, h):
-    """📚 Lecturas y 📰 noticias recomendadas de una ruta (?area=) o de una lección (?tema=). Sin IA: solo la base."""
+    """📚 Lecturas y 📰 noticias recomendadas de una ruta (?area=), módulo (?modulo=) o lección (?tema=). Sin IA."""
     if q.get("tema"):
         return reco.para_tema(usuario, q["tema"], regiones_de(usuario))
+    if q.get("modulo"):
+        return reco.para_modulo(usuario, q["modulo"], regiones_de(usuario))
     return reco.para_area(usuario, q.get("area", ""), regiones_de(usuario))
 
 
@@ -2053,7 +2369,7 @@ def r_leccion_importar(usuario, q, d, h):
     Solo desde el propio PC. Exige el formato de las lecciones a fondo (objetivos y «## Parte N · …») y ejercicios que
     cumplan el esquema. Queda a máxima profundidad (versión 3), así que ni la profundización diaria ni «máxima» la
     reescriben; la versión anterior pasa al historial y lo que esperaba en la cola para ese tema se quita."""
-    if h.tailscale() or not h.de_confianza():
+    if not h.en_este_pc():
         return {"error": "solo desde el propio PC"}
     u = _hermes_para(h, d, usuario)
     tid, contenido, ej = str(d.get("tema") or ""), str(d.get("contenido") or ""), d.get("ejercicios")
@@ -3066,6 +3382,31 @@ def r_ruta_preparar(usuario, q, d, h):
     return {"ok": True, "encoladas": n, "temas": len(tids), "terminada": False}
 
 
+@ruta("POST", "/api/ruta/reencolar_todas")
+def r_ruta_reencolar_todas(usuario, q, d, h):
+    """Vuelve a poner en la cola todas las rutas de la persona (áreas con prioridad > 0, metas activas y las ya marcadas
+    «preparar todo»): sus lecciones que faltan y la revisión de las que ya toca. No repite lo que ya está listo o en
+    cola. `solo_marcadas`: únicamente las que ya se estaban preparando. `simular`: solo cuenta, sin encolar nada (para
+    preguntar antes)."""
+    perfil = perfil_de(usuario)
+    maxima = bool(perfil.get("dia_maxima"))
+    areas = cur.areas(usuario)
+    marcadas = [a for a in kv_get(f"preparar_ruta:{usuario}") or [] if a in areas]
+    faltan = {a: _faltantes_ruta(usuario, a, maxima) for a in dict.fromkeys(marcadas + ([] if d.get("solo_marcadas") else rutas_activas(usuario, perfil, True)))}
+    faltan = {a: ts for a, ts in faltan.items() if ts}
+    en_cola = {x.etiqueta for x in ia.cola.trabajos.values() if x.tipo == "leccion" and x.usuario == usuario
+               and x.estado in ("cola", "corriendo", "conflicto")}
+    nuevas = {t for ts in faltan.values() for t in ts} - en_cola
+    if d.get("simular"):
+        horas = len(nuevas) * ia.duraciones().get("leccion", 2700) / 3600 / max(1, ia.paralelos())
+        return {"ok": True, "rutas": len(faltan), "lecciones": len(nuevas), "en_cola": len(en_cola), "horas": round(horas, 1)}
+    if faltan:
+        kv_set(f"preparar_ruta:{usuario}", sorted(set(marcadas) | set(faltan)))
+    kv_set(f"cola_limpiada:{usuario}", 0)      # si antes vació la cola, un reinicio no debe volver a saltarse esto
+    rutas_vivas(usuario, perfil)
+    return {"ok": True, "rutas": len(faltan), "encoladas": len(nuevas)}
+
+
 def actualizar_ruta(ctx, usuario, area_id, forzar=False):
     """Nivel profesional (referente del mercado) → revisión de la ruta → lecciones de lo nuevo. En una meta, el
     mapa de la frontera hace de referente."""
@@ -3085,7 +3426,22 @@ def actualizar_ruta(ctx, usuario, area_id, forzar=False):
         r = kv_get(f"mercado:{area_id}")
         if not r or time.time() - r["fecha"] > (1 if forzar else dias_m) * 86400 - 3600:
             mercado.referente(ctx, area_id, usuario)
+    else:
+        # En idiomas no se muta el currículo CEFR/HSK/TOPIK/JLPT; solo se actualizan libros y lecturas
+        lects_nuevas = revision.actualizar_lecturas(ctx, usuario, area_id, forzar=forzar, perfil=perfil_de(usuario))
+        ad.invalidar(usuario)
+        return {"area": area_id, "agregados": [], "sin_cambios": not lects_nuevas,
+                "lecturas_nuevas": lects_nuevas,
+                "resumen": (f"Libros y lecturas de idioma actualizados en {lects_nuevas} módulo(s)."
+                            if lects_nuevas else "Las lecturas del idioma ya están al día.")}
     res = revision.revisar(ctx, usuario, perfil_ia(usuario), area_id, forzar=forzar)
+    tocados = {h["modulo"] for h in res.get("agregados", []) if h.get("modulo")}
+    lects_nuevas = revision.actualizar_lecturas(ctx, usuario, area_id, forzar=forzar, touched_nombres=tocados,
+                                                perfil=perfil_de(usuario))
+    if lects_nuevas:
+        res["lecturas_nuevas"] = lects_nuevas
+        res["sin_cambios"] = False
+        res["resumen"] = (res.get("resumen") or "").rstrip(".") + f". Libros/lecturas actualizados en {lects_nuevas} módulo(s)."
     nuevos = [i for x in res["agregados"] for i in x.get("ids", [])]
     if nuevos:
         preparar_lecciones(usuario, nuevos, PRIORIDAD_RUTA, bool(perfil_de(usuario).get("dia_maxima")))
@@ -3343,7 +3699,7 @@ def r_noticias(usuario, q, d, h):
         todas = cur.areas(usuario)
         nombres = [a["nombre"] for i, a in todas.items() if i in mias_todas]
         s = dict(s, texto=nt.sintesis_para(s["texto"], nombres, [todas[a]["nombre"] for a in nt.AREAS_NOTICIAS]))
-    pend = next((x.publico() for x in ia.cola.trabajos.values()
+    pend = next((_trabajo_para(x, usuario) for x in ia.cola.trabajos.values()
                  if x.tipo in ("noticias", "sintesis") and x.estado in ("cola", "corriendo")), None)
     mias = cur.areas_de(usuario) & set(nt.AREAS_NOTICIAS)   # solo lo de SUS áreas; sin áreas, nada
     if q.get("area") and q["area"] not in mias:
@@ -3386,7 +3742,7 @@ def r_noticia(usuario, q, d, h):
     n = nt.detalle(int(q.get("id", 0)))
     if not n:
         return {"error": "noticia desconocida"}
-    n["trabajo"] = next((x.publico() for x in ia.cola.trabajos.values() if x.tipo in ("explicar", "comparar")
+    n["trabajo"] = next((_trabajo_para(x, usuario) for x in ia.cola.trabajos.values() if x.tipo in ("explicar", "comparar", "voces")
                          and x.etiqueta == str(n["id"]) and x.estado in ("cola", "corriendo", "conflicto")), None)
     return n
 
@@ -3394,8 +3750,7 @@ def r_noticia(usuario, q, d, h):
 @ruta("POST", "/api/noticia/profundo")
 def r_noticia_profundo(usuario, q, d, h):
     nid, que = int(d["id"]), d.get("que", "explicacion")
-    fn = {"explicacion": nt.explicar, "comparacion": nt.comparar}[que]
-    tipo = "explicar" if que == "explicacion" else "comparar"
+    fn, tipo = {"explicacion": (nt.explicar, "explicar"), "comparacion": (nt.comparar, "comparar"), "voces": (voces.capa, "voces")}[que]
     for x in ia.cola.trabajos.values():
         if x.tipo == tipo and x.etiqueta == str(nid) and x.estado in ("cola", "corriendo", "conflicto"):
             if x.prioridad > 0 and x.estado == "cola":
@@ -3404,6 +3759,23 @@ def r_noticia_profundo(usuario, q, d, h):
     t = ia.nuevo(tipo, lambda ctx: fn(ctx, nid), 1 if d.get("fondo") else 0, usuario, str(nid))
     t.permiso = d.get("permiso")
     return trabajo_json(t)
+
+
+@ruta("GET", "/api/voces/conectores")
+def r_voces_conectores(usuario, q, d, h):
+    return _solo_admin(h, usuario) or {"conectores": voces.estado(), "x_max_dia": voces.X_MAX_DIA}
+
+
+@ruta("POST", "/api/voces/conectores")
+def r_voces_conectores_guardar(usuario, q, d, h):
+    if (e := _solo_admin(h, usuario)):
+        return e
+    try:
+        if d.get("olvidar"):
+            return {"ok": True, "conectores": voces.olvidar(d.get("id"))}
+        return {"ok": True, "conectores": voces.guardar(d.get("id"), bool(d.get("activo")), d.get("campos"))}
+    except ValueError as ex:
+        return {"error": str(ex)}
 
 
 @ruta("GET", "/api/lecturas")
@@ -3557,25 +3929,46 @@ def _simbolo(d):
 
 @ruta("GET", "/api/acciones")
 def r_acciones(usuario, q, d, h):
-    rapido = q.get("rapido") == "1"   # «Hoy»: solo lo guardado, sin esperar a internet
+    rapido = q.get("rapido") == "1"   # «Hoy» o refresco de lectura: solo lo guardado, sin esperar a internet
+    forzar = q.get("forzar") == "1"
     if not rapido:
         try:
-            ac.evaluar(usuario)
-        except Exception:   # sin internet o Yahoo caído: se cierran en la próxima visita
+            ac.evaluar(usuario, refrescar=False)
+        except Exception:   # sin internet o Yahoo caído: se cierran al completar el refresco o en la próxima visita
             traceback.print_exc()
-    lista = ac.resumen(usuario, refrescar=not rapido)
+    lista = ac.resumen(usuario, refrescar=not rapido, esperar=False, forzar=forzar,
+                       al_terminar=lambda: ac.evaluar(usuario))
     pend = {x.etiqueta: x.publico() for x in ia.cola.trabajos.values()
             if x.tipo in ("pronostico", "relaciones") and x.usuario == usuario and x.estado in ("cola", "corriendo", "conflicto")}
     for a in lista:
         a["trabajo"] = pend.get(a["simbolo"])
+    clasif_job = next((x.publico() for x in ia.cola.trabajos.values()
+                       if x.tipo == "clasificar_acciones" and x.usuario == usuario
+                       and x.estado in ("cola", "corriendo", "conflicto")), None)
     try:
-        cartera = ac.cartera(usuario) if not rapido else None
+        cartera = ac.cartera(usuario, refrescar=False) if not rapido else None
     except Exception:
         traceback.print_exc()
         cartera = None
     return {"acciones": lista, "calibracion": ac.calibracion(usuario), "descargo": ac.DESCARGO,
-            "horizontes": ac.HORIZONTES, "cartera": cartera, "vista": ac.vista_de(usuario), "temas": ac.temas(), "subtemas": ac.subtemas(),
-            "opciones": ac.VISTA_OPCIONES}
+            "horizontes": ac.HORIZONTES, "cartera": cartera, "vista": ac.vista_de(usuario),
+            "temas": ac.temas(usuario), "subtemas": ac.subtemas(), "sectores": list(ac.SECTORES_ESTANDAR),
+            "opciones": ac.VISTA_OPCIONES,
+            "estado_precios": ac.estado_refresco(usuario),
+            "clasif_trabajo": clasif_job,
+            "noticias_lote": ac.estado_noticias_lote(usuario) if not rapido else None}
+
+
+@ruta("POST", "/api/acciones/refrescar")
+def r_acciones_refrescar(usuario, q, d, h):
+    """Fuerza en segundo plano la actualización de precios de la persona (con enfriamiento anti-ráfagas)."""
+    st = ac.refrescar_usuario(usuario, forzar=True, al_terminar=lambda: ac.evaluar(usuario))
+    return {"ok": True, **st}
+
+
+@ruta("GET", "/api/acciones/refrescar")
+def r_acciones_refrescar_estado(usuario, q, d, h):
+    return {"ok": True, **ac.estado_refresco(usuario)}
 
 
 @ruta("POST", "/api/acciones/vista")
@@ -3633,6 +4026,52 @@ def r_acciones_orden(usuario, q, d, h):
     return {"ok": True}
 
 
+@ruta("POST", "/api/acciones/estrella")
+def r_acciones_estrella(usuario, q, d, h):
+    s = _simbolo(d)
+    return {"ok": True, "simbolo": s, "estrella": ac.alternar_estrella(usuario, s, d.get("estrella"))}
+
+
+@ruta("POST", "/api/acciones/clasificar")
+def r_acciones_clasificar(usuario, q, d, h):
+    """Clasificación y agrupación manual de una acción para esta persona."""
+    s = _simbolo(d)
+    cl = ac.clasificar_manual(usuario, s, d)
+    return {"ok": True, "simbolo": s, "clasificacion": cl, "temas": ac.temas(usuario)}
+
+
+@ruta("POST", "/api/acciones/clasificar_ia")
+def r_acciones_clasificar_ia(usuario, q, d, h):
+    """Encola la clasificación con IA local (individual si viene `simbolo`, o en lote para la lista)."""
+    sim = _simbolo(d) if (d.get("simbolo") or d.get("s")) else None
+    if sim and not fila("SELECT 1 FROM accion_vigilada WHERE usuario=? AND simbolo=?", (usuario, sim)):
+        return {"error": "esa acción no está en tu lista"}
+    etiq = sim or "lista"
+    ya = next((x for x in ia.cola.trabajos.values() if x.tipo == "clasificar_acciones" and x.usuario == usuario
+               and x.etiqueta == etiq and x.estado in ("cola", "corriendo", "conflicto")), None)
+    if ya:
+        if ya.prioridad > 0 and ya.estado == "cola":
+            ia.cola.subir(ya)
+        return trabajo_json(ya)
+    incluir_manuales = bool(d.get("incluir_manuales", bool(sim)))
+    solo_pendientes = bool(d.get("solo_pendientes", not bool(sim)))
+    t = ia.nuevo("clasificar_acciones",
+                 lambda ctx: ac.clasificar_ia(ctx, usuario, [sim] if sim else None,
+                                              incluir_manuales=incluir_manuales, solo_pendientes=solo_pendientes),
+                 0, usuario, etiq)
+    return trabajo_json(t)
+
+
+@ruta("POST", "/api/acciones/noticias")
+def r_acciones_noticias_lote(usuario, q, d, h):
+    return {"ok": True, **ac.actualizar_noticias_lote(usuario, forzar=True)}
+
+
+@ruta("GET", "/api/acciones/noticias")
+def r_acciones_noticias_estado(usuario, q, d, h):
+    return {"ok": True, **ac.estado_noticias_lote(usuario)}
+
+
 @ruta("GET", "/api/accion")
 def r_accion(usuario, q, d, h):
     """Detalle de un símbolo. Si no está en la lista de la persona es una vista previa (sin pronósticos ni alertas)."""
@@ -3646,9 +4085,15 @@ def r_accion(usuario, q, d, h):
         ejecutar("UPDATE accion_vigilada SET visto=? WHERE usuario=? AND simbolo=?", (time.time(), usuario, s))
     ind = ac.indicadores(i)
     t = _pronostico_en_cola(usuario, s, ("pronostico",)) or _pronostico_en_cola(usuario, s, ("relaciones",))
+    ct = _pronostico_en_cola(usuario, s, ("clasificar_acciones",))
+    cl = ac.clasificacion_de(vig or {"simbolo": s}, i)
     return {"simbolo": s, "nombre": i["nombre"], "moneda": i["moneda"], "bolsa": i["bolsa"], "tipo": i["tipo"],
-            "sector": i.get("sector") if i.get("sector") != "-" else "", "industria": i.get("industria"),
-            "meta": i["meta"], "serie": [[x[0], x[1]] for x in i["serie"] or []], "indicadores": ind,
+            "sector": cl["sector"], "industria": i.get("industria"),
+            "clasificacion": cl, "temas": ac.temas(usuario), "subtemas": ac.subtemas(),
+            "sectores": list(ac.SECTORES_ESTANDAR),
+            "clasif_trabajo": ct.publico() if ct else None,
+            "meta": i["meta"], "actualizado": i.get("actualizado"), "estado_mercado": ac.estado_mercado(i.get("meta")),
+            "serie": [[x[0], x[1]] for x in i["serie"] or []], "indicadores": ind,
             "dividendos": {"vista": ac.dividendos_de(i, ac.vista_de(usuario)["dividendo_meses"]),
                            "meses": ac.vista_de(usuario)["dividendo_meses"],
                            "historial": [[t, a] for t, a in (i["meta"] or {}).get("dividendos", [])][-12:]},
@@ -3657,7 +4102,9 @@ def r_accion(usuario, q, d, h):
             "lectura": ac.explicar_indicadores(ind), "relaciones": i.get("relaciones"),
             "mercado": _seguro(ac.frente_al_mercado, i),
             "noticias": ac.noticias(s), "noticias_fecha": i.get("noticias_fecha"),
-            "vigilada": vig, "alertas": ac.alertas_de(vig, i["meta"] or {}) if vig else [],
+            "vigilada": vig, "estrella": ac.tiene_estrella(vig, s) if vig else False,
+            "colombia": ac.disponibilidad_colombia(s, i),
+            "alertas": ac.alertas_de(vig, i["meta"] or {}) if vig else [],
             "pronosticos": ac.pronosticos(usuario, s) if vig else [], "conceptos": ac.conceptos(usuario),
             "trabajo": t.publico() if t else None, "descargo": ac.DESCARGO, "horizontes": ac.HORIZONTES,
             "error": err.get(s)}
@@ -3759,8 +4206,14 @@ def acciones_diarias(u):
         ult = fila("SELECT creado FROM accion_pronostico WHERE usuario=? AND simbolo=? ORDER BY creado DESC LIMIT 1", (u, s))
         if diario and (not ult or time.time() - ult["creado"] > 20 * 3600):
             ia.nuevo("pronostico", lambda ctx, s=s: ac.pronosticar(ctx, u, s, 30), 1, u, s)
-        elif ac.necesita_relaciones(s):
-            _encolar_relaciones(u, s)
+        else:
+            if not diario:
+                try:
+                    ac.actualizar_noticias(s)
+                except Exception:
+                    traceback.print_exc()
+            if ac.necesita_relaciones(s):
+                _encolar_relaciones(u, s)
 
 
 def lineas_acciones(u, refrescar=True):
@@ -3793,7 +4246,7 @@ def r_hermes(usuario, q, d, h):
 def _hermes_para(h, d, usuario):
     """Hermes (en el propio PC, sin cabecera) puede elegir la cuenta; desde el tailnet cada quien solo la suya."""
     pedido = d.get("usuario")
-    return pedido if pedido and not h.tailscale() and h.de_confianza() and pedido in permitidos() else usuario
+    return pedido if pedido and h.en_este_pc() and pedido in permitidos() else usuario
 
 
 def resumen_hermes(usuario):
@@ -4259,6 +4712,16 @@ def actualizacion_diaria():
         ia.nuevo("ciencia", lambda ctx: ciencia.traducir_modulos(ctx), 1, None, "consultas científicas")
 
 
+def rutas_activas(u, perfil, idiomas=False):
+    """Las rutas de la persona: áreas elegidas con prioridad > 0 (los idiomas, solo si se piden) y metas activas."""
+    metas, areas, mias = cur.areas_de_metas(u), cur.areas(u), cur.areas_de(u)
+    rutas = [a["id"] for a in areas.values() if a["id"] in mias and not a.get("objetivo")
+             and (idiomas or not a.get("idioma") and a.get("grupo") != "Idiomas")
+             and cur.peso(a, perfil.get("pesos", {}), u, metas) > 0]
+    return rutas + [f"obj{o['id']}" for o in filas("SELECT id FROM objetivo WHERE usuario=? AND estado='activo'", (u,))
+                    if f"obj{o['id']}" in areas]
+
+
 def rutas_vivas(u, perfil, en_reinicio=False):
     """Cada día, para cada ruta de la persona (áreas con prioridad > 0 y metas activas): nivel profesional vs.
     mercado (cada `mercado_cada_dias`) y revisión de la ruta (cada `revision_rutas_cada_dias`), en una sola tarea
@@ -4266,11 +4729,7 @@ def rutas_vivas(u, perfil, en_reinicio=False):
     dias_r = float(config.C.get("revision_rutas_cada_dias") or 7)
     maxima = bool(perfil.get("dia_maxima"))
     _depurar_preparar_ruta(u)
-    metas = cur.areas_de_metas(u)
-    rutas = [a["id"] for a in cur.areas(u).values() if a["id"] in cur.areas_de(u) and not a.get("objetivo")
-             and not a.get("idioma") and a.get("grupo") != "Idiomas" and cur.peso(a, perfil.get("pesos", {}), u, metas) > 0]
-    rutas += [f"obj{o['id']}" for o in filas("SELECT id FROM objetivo WHERE usuario=? AND estado='activo'", (u,))
-              if f"obj{o['id']}" in cur.areas(u)]
+    rutas = rutas_activas(u, perfil)
     prep = set(rutas_a_preparar(u, perfil))
     for a in rutas:
         pendiente = bool(_faltantes_ruta(u, a, maxima))
@@ -4402,12 +4861,33 @@ def reanudar():
 _conciliada = []
 
 
+def _recuperar_lecciones_de_inactivos():
+    """`reanudar()` y la rutina diaria solo preparan trabajo para quien usó la Academia en 48 h. Las lecciones de fondo que
+    una persona inactiva ya tenía en la cola (rutas que pidió preparar) sí deben sobrevivir a un reinicio: se devuelven
+    tal cual, sin agregar nada nuevo (2026-12-24: un «ai busy» borró 1.060 lecciones pedidas ese día)."""
+    n, por_persona = 0, {}
+    for x in salud.previas():
+        if x["tipo"] == "leccion" and x["usuario"] and x["prioridad"] > 0:
+            por_persona.setdefault((x["usuario"], x["prioridad"]), []).append(x["etiqueta"])
+    for (u, prioridad), temas in por_persona.items():
+        if activo(u) or not fila("SELECT 1 FROM perfil WHERE usuario=?", (u,)):
+            continue
+        perfil = perfil_de(u)
+        n += preparar_lecciones(u, [t for t in temas if cur.tema(t, u)], prioridad, bool(perfil.get("dia_maxima")))
+        ordenar_rutas(u, perfil)
+    return n
+
+
 def _conciliar_cola():
     """F0: compara lo que había pendiente antes de detenerse con lo que se logró volver a encolar (una vez por arranque,
     ya sea tras `reanudar()` o tras la rutina diaria atrasada, que también rehace la cola)."""
     if _conciliada:
         return
     _conciliada.append(1)
+    try:
+        _recuperar_lecciones_de_inactivos()
+    except Exception:
+        traceback.print_exc()
     try:
         inf = salud.conciliar([{"tipo": x.tipo, "usuario": x.usuario, "etiqueta": x.etiqueta, "estado": x.estado}
                                for x in list(ia.cola.trabajos.values())])
@@ -4475,6 +4955,49 @@ def r_horario(usuario, q, d, h):
     return {"ok": True, "hora": hora, "proxima": ultima_hora_programada() + 86400}
 
 
+class ServidorTLS(ThreadingHTTPServer):
+    """HTTPS de casa (opcional). El saludo TLS va en el hilo de cada conexión y con límite: uno colgado no frena a los demás."""
+    daemon_threads = True
+
+    def __init__(self, direccion, manejador, contexto):
+        super().__init__(direccion, manejador)
+        self.contexto = contexto
+
+    def verify_request(self, request, client_address):
+        """Solo la red privada: si el router reenvía el puerto o el portátil sale a internet sin router, no se atiende."""
+        return ipaddress.ip_address(client_address[0]).is_private
+
+    def finish_request(self, request, client_address):
+        request.settimeout(10)
+        try:
+            con = self.contexto.wrap_socket(request, server_side=True)
+        except OSError:                     # no hablaba TLS, no confió en el certificado o se cortó
+            return
+        try:
+            con.settimeout(120)
+            self.RequestHandlerClass(con, client_address, self)
+        except OSError:
+            pass
+        finally:
+            con.close()
+
+
+def iniciar_tls():
+    """Solo si `puerto_tls` > 0 y ya existe el certificado en datos/tls/ (lo crea el instalador). Aquí solo se renueva."""
+    if not vincular.puerto_tls():
+        return None
+    if certificado.renovar(vincular.rutas_tls()[0].parent):
+        print("Certificado de casa renovado con la misma clave: no hay que vincular otra vez", flush=True)
+    try:
+        srv = ServidorTLS((config.C.get("host_tls") or "0.0.0.0", vincular.puerto_tls()), Manejador, vincular.contexto_tls())
+    except (OSError, ValueError) as e:
+        print(f"HTTPS de casa apagado: {type(e).__name__}: {e}", flush=True)
+        return None
+    threading.Thread(target=srv.serve_forever, daemon=True, name="tls").start()
+    print(f"HTTPS de casa en el puerto {srv.server_port}", flush=True)
+    return srv
+
+
 def main():
     n_antes = salud.al_arrancar()   # lo que quedó pendiente del proceso anterior (se concilia en reanudar)
     if n_antes:
@@ -4484,6 +5007,7 @@ def main():
     threading.Thread(target=trabajador, daemon=True, name="trabajador").start()
     srv = ThreadingHTTPServer((HOST, PUERTO), Manejador)
     srv.daemon_threads = True
+    iniciar_tls()
     print(f"Academia en http://{HOST}:{PUERTO}", flush=True)
     srv.serve_forever()
 

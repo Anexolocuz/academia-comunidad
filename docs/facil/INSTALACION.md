@@ -17,7 +17,8 @@
 3. **«¿Escanear este PC?»** → `s`. Revisa tu PC (no tus archivos) y el resultado se borra solo en 24 h.
 4. **«¿Aplicar esta configuración?»** → `s`.
 5. **Tu nombre de perfil** → Enter o escríbelo.
-6. **¿Celular?** → `s` si tienes Tailscale (ver [CELULAR](CELULAR.md)).
+6. **¿HTTPS en casa?** → `s` solo si vas a usar la app de Android; si no, Enter. **¿Publicarla en tu tailnet?** → `s` si tienes Tailscale
+   (ver [CELULAR](CELULAR.md)).
 7. Se abre **http://127.0.0.1:8092**. ¡Listo! Arranca sola cada vez que prendes el PC.
 
 **¿Sin preguntas?** Usa `--auto`: `./instalar.sh --auto` o `INSTALAR.bat --auto`.

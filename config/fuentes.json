@@ -40,6 +40,11 @@
    "nombre": "España",
    "icono": "🇪🇸",
    "descripcion": "Ciencia, economía y tecnología de España"
+  },
+  "investigacion": {
+   "nombre": "Investigación y preprints (arXiv)",
+   "icono": "🔬",
+   "descripcion": "Preprints recientes de IA, robótica, ciberseguridad y finanzas cuantitativas"
   }
  },
  "fuentes": [
@@ -881,6 +886,209 @@
    "tipo": "lectura",
    "idioma": "de",
    "area": "aleman"
+  },
+  {
+   "n": "BBC News UK",
+   "u": "https://feeds.bbci.co.uk/news/uk/rss.xml",
+   "tipo": "lectura",
+   "idioma": "en",
+   "area": "ingles"
+  },
+  {
+   "n": "NPR News",
+   "u": "https://feeds.npr.org/1001/rss.xml",
+   "tipo": "lectura",
+   "idioma": "en",
+   "area": "ingles"
+  },
+  {
+   "n": "France 24 Français",
+   "u": "https://www.france24.com/fr/rss",
+   "tipo": "lectura",
+   "idioma": "fr",
+   "area": "frances"
+  },
+  {
+   "n": "RFI Français",
+   "u": "https://www.rfi.fr/fr/rss",
+   "tipo": "lectura",
+   "idioma": "fr",
+   "area": "frances"
+  },
+  {
+   "n": "Le Monde Une",
+   "u": "https://www.lemonde.fr/rss/une.xml",
+   "tipo": "lectura",
+   "idioma": "fr",
+   "area": "frances"
+  },
+  {
+   "n": "BBC News Brasil",
+   "u": "https://feeds.bbci.co.uk/portuguese/rss.xml",
+   "tipo": "lectura",
+   "idioma": "pt",
+   "area": "portugues"
+  },
+  {
+   "n": "DW Brasil",
+   "u": "https://rss.dw.com/xml/rss-br-all",
+   "tipo": "lectura",
+   "idioma": "pt",
+   "area": "portugues"
+  },
+  {
+   "n": "Agência Brasil",
+   "u": "https://agenciabrasil.ebc.com.br/rss/ultimasnoticias/feed.xml",
+   "tipo": "lectura",
+   "idioma": "pt",
+   "area": "portugues"
+  },
+  {
+   "n": "Agencia SINC",
+   "u": "https://www.agenciasinc.es/feed/noticias",
+   "peso": 3,
+   "areas": [
+    "fisica",
+    "biologia",
+    "quimica",
+    "tecnologia"
+   ],
+   "idioma": "es",
+   "region": "espana"
+  },
+  {
+   "n": "The Conversation España",
+   "u": "https://theconversation.com/es/articles.atom",
+   "peso": 3,
+   "areas": [],
+   "idioma": "es",
+   "region": "global"
+  },
+  {
+   "n": "The Conversation Global",
+   "u": "https://theconversation.com/global/articles.atom",
+   "peso": 3,
+   "areas": [],
+   "idioma": "en",
+   "region": "global"
+  },
+  {
+   "n": "PLOS ONE",
+   "u": "https://journals.plos.org/plosone/feed/atom",
+   "peso": 3,
+   "areas": [
+    "biologia",
+    "fisica",
+    "quimica",
+    "psicologia"
+   ],
+   "idioma": "en",
+   "region": "global"
+  },
+  {
+   "n": "Nature Neuroscience",
+   "u": "https://www.nature.com/neuro.rss",
+   "peso": 3,
+   "areas": [
+    "biologia",
+    "psicologia"
+   ],
+   "idioma": "en",
+   "region": "global"
+  },
+  {
+   "n": "NIST News",
+   "u": "https://www.nist.gov/news-events/news/rss.xml",
+   "peso": 3,
+   "areas": [
+    "ciberseguridad",
+    "fisica",
+    "tecnologia"
+   ],
+   "idioma": "en",
+   "region": "global"
+  },
+  {
+   "n": "LWN.net",
+   "u": "https://lwn.net/headlines/rss",
+   "peso": 2,
+   "areas": [
+    "sistemas",
+    "ciberseguridad"
+   ],
+   "idioma": "en",
+   "region": "global"
+  },
+  {
+   "n": "Schneier on Security",
+   "u": "https://www.schneier.com/feed/atom/",
+   "peso": 2,
+   "areas": [
+    "ciberseguridad"
+   ],
+   "idioma": "en",
+   "region": "global"
+  },
+  {
+   "n": "The Hacker News",
+   "u": "https://feeds.feedburner.com/TheHackersNews",
+   "peso": 2,
+   "areas": [
+    "ciberseguridad"
+   ],
+   "idioma": "en",
+   "region": "global"
+  },
+  {
+   "n": "CISA Advisories",
+   "u": "https://www.cisa.gov/cybersecurity-advisories/all.xml",
+   "peso": 3,
+   "areas": [
+    "ciberseguridad"
+   ],
+   "idioma": "en",
+   "region": "global"
+  },
+  {
+   "n": "arXiv Inteligencia Artificial (cs.AI)",
+   "u": "https://export.arxiv.org/rss/cs.AI",
+   "peso": 2,
+   "areas": [
+    "sistemas"
+   ],
+   "idioma": "en",
+   "region": "investigacion"
+  },
+  {
+   "n": "arXiv Robótica (cs.RO)",
+   "u": "https://export.arxiv.org/rss/cs.RO",
+   "peso": 2,
+   "areas": [
+    "mecatronica"
+   ],
+   "idioma": "en",
+   "region": "investigacion"
+  },
+  {
+   "n": "arXiv Ciberseguridad (cs.CR)",
+   "u": "https://export.arxiv.org/rss/cs.CR",
+   "peso": 2,
+   "areas": [
+    "ciberseguridad",
+    "sistemas"
+   ],
+   "idioma": "en",
+   "region": "investigacion"
+  },
+  {
+   "n": "arXiv Finanzas Cuantitativas (q-fin)",
+   "u": "https://export.arxiv.org/rss/q-fin",
+   "peso": 2,
+   "areas": [
+    "finanzas"
+   ],
+   "idioma": "en",
+   "region": "investigacion"
   }
  ],
  "palabras": {

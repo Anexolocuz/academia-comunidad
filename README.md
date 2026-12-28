@@ -46,7 +46,7 @@ metas con ruta completa de requisitos, noticias de tus áreas **comparadas entre
   DeepSeek, Mistral… o la tuya. Apagada por defecto, por persona, con tope de gasto, sin tu nombre y con regreso solo a la IA local.
 - ⏱️ **Modo corto y 🔔 avisos** — una sesión de 5-30 minutos para quien estudia poco y un recordatorio opcional (Telegram, ntfy o tu webhook).
 - 🌍 **Noticias por región** — Global + las regiones que elijas (Latinoamérica, tu país…), cada una con tu prioridad; agrega o quita regiones y fuentes.
-- 🎨 **A tu gusto** — claro/oscuro, 6 paletas (incluida alto contraste), color de acento y tamaño de letra.
+- 🎨 **A tu gusto** — claro/oscuro, 14 paletas (incluida alto contraste), color de acento y tamaño de letra.
 - 🧩 **Cruda y legible** — Python estándar + HTML/JS sin frameworks: ideal para aprender cómo se construye.
 
 ## 📦 Instalar — elige una

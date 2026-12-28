@@ -138,8 +138,7 @@ def lista_publica():
 
 
 def configurada():
-    p = proveedor_actual()
-    return bool(p and p["url"] and p["modelo"] and secretos.obtener("claves_ia", p["id"]))
+    return bool(candidatos())
 
 
 def config_admin():
@@ -155,6 +154,8 @@ def config_admin():
             "proveedor2": config.C.get("nube_proveedor2") or "", "modelo2": config.C.get("nube_modelo2") or "",
             "modelo2_respaldo": config.C.get("nube_modelo2_respaldo") or "",
             "tiene_clave2": bool(secretos.obtener("claves_ia", config.C.get("nube_proveedor2") or "")),
+            "tiene_openalex": bool(secretos.obtener("openalex")),
+            "pista_openalex": secretos.pista(secretos.obtener("openalex")),
             "reintento_mensual_dias": _dias_mensual(), "pausas": pausas(),
             "configurada": configurada(), "proveedores": lista_publica(),
             "grupos": {k: v["nombre"] for k, v in GRUPOS.items()}}
@@ -230,6 +231,11 @@ def guardar_admin(d):
             raise ValueError("la clave tiene caracteres que no son válidos (¿espacios o saltos de línea?)")
         if k:
             secretos.guardar("claves_ia", k, pid2)
+    if "openalex_clave" in d:
+        k = str(d["openalex_clave"] or "").strip()
+        if k and not re.match(r"^[\x21-\x7e]{8,200}$", k):
+            raise ValueError("la clave de OpenAlex tiene caracteres que no son válidos")
+        secretos.guardar("openalex", k)
     return config_admin()
 
 

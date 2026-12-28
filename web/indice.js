@@ -32,13 +32,13 @@ async function indiceHoy(zona) {
   const vs = x.hace30 != null ? `<span class="peq">vs. tú hace 30 días: ${ixDelta(g.indice - x.hace30)}</span>` : "";
   zona.innerHTML = `<div class="tarjeta ix-hoy">
     <div class="ix-cab" role="button" tabindex="0" id="ixVer" title="Ver el detalle de tu Índice">
-      <div><div class="suave peq">🧠 Tu Índice</div>
+      <div><div class="suave peq">Tu Índice</div>
         <div class="ix-num">${g.n ? ixNum(g.indice) : "?"}<small class="suave"> ${g.n ? "±" + Math.round(g.mas_menos) : ""}</small></div>
         <div class="peq">${g.n ? `${esc(g.nivel)} · ${ixMeta(g)}` : "Aún sin medir: haz tu primer reto"}</div></div>
       <div class="ix-der">${ixLinea(x.historial, 130, 46)}
         <div class="peq suave">${x.record != null ? `🏆 récord ${ixNum(x.record)}` : ""}</div>${vs}</div></div>
     ${corto ? `<p class="suave peq" style="margin:.5rem 0 0">Tus lecciones aún tienen ${x.banco.total} preguntas (hacen falta ${x.banco.minimo}). Abre o prepara lecciones y el reto se habilita solo.</p>`
-      : `<button class="btn pri ix-btn" id="ixReto">${x.abierto ? `▶ Seguir el reto (${x.abierto.i}/${x.abierto.total})` : `⚡ Reto · ${x.escala.preguntas} preguntas · ~5 min`}</button>
+      : `<button class="btn pri ix-btn" id="ixReto">${x.abierto ? `▶ Seguir el reto (${x.abierto.i}/${x.abierto.total})` : `Reto · ${x.escala.preguntas} preguntas · ~5 min`}</button>
          <div class="suave peq" style="text-align:center">${x.retos_hoy ? `${x.retos_hoy} reto(s) hoy · ` : ""}cuenta lo que sabes sin mirar, no los días seguidos</div>`}
   </div>`;
   $("#ixVer").onclick = () => ir("indice");
@@ -51,7 +51,7 @@ VISTAS.reto = async () => {
   let p;
   try { p = await api("reto/nuevo", {}); }
   catch (e) {
-    vista.innerHTML = `<div class="tarjeta"><h2>⚡ Reto</h2><p>${e.message === "banco_corto" ? "Tus lecciones todavía no tienen suficientes preguntas. Prepara o abre algunas lecciones y vuelve." : esc(e.message)}</p>
+    vista.innerHTML = `<div class="tarjeta"><h2>Reto</h2><p>${e.message === "banco_corto" ? "Tus lecciones todavía no tienen suficientes preguntas. Prepara o abre algunas lecciones y vuelve." : esc(e.message)}</p>
       <button class="btn" onclick="ir('hoy')">Volver</button></div>`;
     return;
   }
@@ -66,16 +66,16 @@ VISTAS.reto = async () => {
     const q = p.pregunta, t0 = Date.now();
     window.scrollTo(0, 0);
     vista.innerHTML = `<div class="ix-reto">
-      <div class="fila entre"><b>⚡ Reto</b><span class="suave peq">${p.i + 1} / ${p.total}</span></div>
+      <div class="fila entre"><b>Reto</b><span class="suave peq">${p.i + 1} / ${p.total}</span></div>
       <div class="ix-pasos">${Array.from({ length: p.total }, (_, k) => `<i class="${k < p.i ? "hecho" : k === p.i ? "ahora" : ""}"></i>`).join("")}</div>
       <div class="ix-tiempo" aria-hidden="true"><i id="ixT"></i></div>
       <div class="suave peq" style="margin:.4rem 0">${esc(q.area)} · ${esc(q.nivel)}</div>
       <div class="pregunta"><div class="pq" id="ixPq"></div>
         <div id="ixSeg" class="ix-seg"><div class="suave peq">Antes de ver las opciones, piensa tu respuesta. ¿La sabes?</div>
           <div class="ix-seg-btns">
-            <button class="btn pri" data-seg="se"><b>💪 La sé</b><small>tengo la respuesta</small></button>
-            <button class="btn" data-seg="creo"><b>🤔 Creo</b><small>tengo una idea</small></button>
-            <button class="btn fantasma" data-seg="nose"><b>🤷 No sé</b><small>ver la respuesta</small></button></div></div>
+            <button class="btn pri" data-seg="se"><b>La sé</b><small>tengo la respuesta</small></button>
+            <button class="btn" data-seg="creo"><b>Creo</b><small>tengo una idea</small></button>
+            <button class="btn fantasma" data-seg="nose"><b>No sé</b><small>ver la respuesta</small></button></div></div>
         <div id="ixOps" hidden>${q.opciones.map((o, j) => `<button class="opcion" data-j="${j}"><span class="ix-tecla">${j + 1}</span><span class="ix-op"></span></button>`).join("")}</div>
         <div class="exp" id="ixExp"></div></div>
       <div id="ixPie" class="suave peq">Teclas: <b>S</b> la sé · <b>C</b> creo · <b>N</b> no sé; luego 1-${q.opciones.length}. «No sé» vale lo mismo que adivinar en promedio, pero sin suerte: es la opción honesta.</div></div>`;
@@ -136,14 +136,14 @@ VISTAS.reto = async () => {
         <div>${esc(g.nivel)} · ${ixMeta(g)} <span class="suave peq">(±${Math.round(g.mas_menos)})</span></div>
         <div class="peq" style="margin-top:.4rem"><b>${f.aciertos}/${f.total}</b> correctas</div>
         ${ixCalib(f.calibracion)}</div>
-      ${f.debiles.length ? `<h2>📌 Lo que conviene estudiar ahora</h2>
+      ${f.debiles.length ? `<h2>Lo que conviene estudiar ahora</h2>
         <p class="suave peq">Equivocarse en un reto no es perder: es justo lo que más enseña, si lo repasas pronto.
         ${f.tarjetas ? `Lo fallado ya quedó como <b>${f.tarjetas} tarjeta(s)</b> en 🔁 Repasar.` : ""}</p>
         ${f.debiles.map((d) => `<div class="tarjeta" style="cursor:pointer" data-tema="${esc(d.tema)}"><div class="suave peq">${esc(d.area)}</div><b>${esc(d.t)}</b> <span class="suave peq">→ abrir la lección</span></div>`).join("")}`
         : `<div class="tarjeta" style="border-color:var(--bien)">🎯 Sin fallos. El próximo reto vendrá más difícil.</div>`}
       ${f.fallos.length ? `<details class="tarjeta"><summary><b>Revisar las ${f.fallos.length} que fallaste</b></summary><div id="ixFallos"></div></details>` : ""}
-      <div class="fila" style="margin-top:1rem"><button class="btn pri" id="ixOtro">⚡ Otro reto</button>
-        <button class="btn" onclick="ir('indice')">🧠 Mi Índice</button><button class="btn fantasma" onclick="ir('hoy')">Hoy</button></div></div>`;
+      <div class="fila" style="margin-top:1rem"><button class="btn pri" id="ixOtro">Otro reto</button>
+        <button class="btn" onclick="ir('indice')">Mi Índice</button><button class="btn fantasma" onclick="ir('hoy')">Hoy</button></div></div>`;
     $$("[data-tema]", vista).forEach((c) => (c.onclick = () => ir("tema/" + c.dataset.tema)));
     const zf = $("#ixFallos");
     if (zf) f.fallos.forEach((x) => {
@@ -170,7 +170,7 @@ function ixCalib(c) {
 VISTAS.indice = async () => {
   const x = await api("indice"), g = x.global;
   const esc_ = x.escala.niveles;
-  vista.innerHTML = `<h1>🧠 Tu Índice</h1>
+  vista.innerHTML = `<h1>Tu Índice</h1>
     <div class="tarjeta ix-final">
       <div class="ix-num grande">${g.n ? ixNum(g.indice) : "?"} <small class="suave">${g.n ? "±" + Math.round(g.mas_menos) : ""}</small></div>
       <div>${g.n ? `${esc(g.nivel)} · ${ixMeta(g)}` : "Aún sin medir"}</div>
@@ -183,7 +183,7 @@ VISTAS.indice = async () => {
         <div class="suave peq">«La sé» debería acertar casi siempre. La falsa seguridad es lo más caro en un examen o en el trabajo.</div></div>` : ""}
       ${x.historial.length > 1 ? `<div style="margin-top:.8rem">${ixLinea(x.historial, 600, 120)}
         <div class="fila entre suave peq"><span>${IX_FECHA(x.historial[0].ts)}</span><span>${IX_FECHA(x.historial[x.historial.length - 1].ts)}</span></div></div>` : ""}
-      <button class="btn pri ix-btn" onclick="ir('reto')" ${x.banco.total < x.banco.minimo ? "disabled" : ""}>${x.abierto ? "▶ Seguir el reto" : "⚡ Hacer un reto"}</button></div>
+      <button class="btn pri ix-btn" onclick="ir('reto')" ${x.banco.total < x.banco.minimo ? "disabled" : ""}>${x.abierto ? "▶ Seguir el reto" : "Hacer un reto"}</button></div>
     ${x.areas.length ? `<h2>Por área</h2><div class="tarjeta"><table class="ix-tabla"><thead><tr><th>Área</th><th>Índice</th><th>Nivel</th><th>Respuestas</th></tr></thead><tbody>
       ${x.areas.map((a) => `<tr><td>${esc(a.nombre)}</td><td><b>${ixNum(a.indice)}</b> <span class="suave peq">±${Math.round(a.mas_menos)}</span></td>
         <td>${a.provisional ? `<span class="suave">provisional</span>` : esc(a.nivel)}</td><td>${a.aciertos}/${a.n}</td></tr>`).join("")}</tbody></table>

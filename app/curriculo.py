@@ -50,6 +50,29 @@ def _id(x):
     return re.sub(r"[^a-z0-9_.]", "_", str(x).lower())
 
 
+def _limpiar_lecturas(items):
+    """Normaliza la lista de libros/lecturas de un módulo evitando duplicados y URLs no HTTP(S)."""
+    out, vistos = [], set()
+    for it in items or []:
+        if not isinstance(it, dict):
+            continue
+        u = str(it.get("u") or it.get("url") or "").strip()
+        if not u.startswith(("http://", "https://")) or u in vistos:
+            continue
+        vistos.add(u)
+        reg = {"t": str(it.get("t") or it.get("titulo") or u)[:240], "u": u[:500],
+               "tipo": str(it.get("tipo") or "web")[:24]}
+        for k, lim in (("autores", 140), ("por_que", 220), ("origen", 24), ("abierto", 500)):
+            if it.get(k):
+                reg[k] = str(it[k])[:lim]
+        if it.get("anio"):
+            reg["anio"] = it["anio"]
+        if it.get("fecha"):
+            reg["fecha"] = it["fecha"]
+        out.append(reg)
+    return out
+
+
 def _normalizar(a):
     a["id"] = _id(a["id"])
     if not re.fullmatch(r"#[0-9a-fA-F]{3,8}", str(a.get("color", ""))):
@@ -60,6 +83,7 @@ def _normalizar(a):
         m["ref"] = f'{a["id"]}.{m["id"]}'
         m["area"] = a["id"]
         m["pre"] = [p if "." in p else f'{a["id"]}.{p}' for p in m.get("pre", [])]
+        m["lecturas"] = _limpiar_lecturas(m.get("lecturas"))
         m["temas_obj"] = []
         for i, s in enumerate(m["temas"]):
             t, _, d = s.partition("|")
@@ -108,6 +132,9 @@ def _armar_areas(usuario):
             extra = json.loads(r["datos"])
             for m in a["modulos"]:
                 m["temas"] = list(m["temas"]) + extra.get("temas", {}).get(m["id"], [])
+                extra_lect = (extra.get("lecturas") or {}).get(m["id"], [])
+                if extra_lect:
+                    m["lecturas"] = list(m.get("lecturas") or []) + list(extra_lect)
             a["modulos"] += [dict(m) for m in extra.get("modulos", [])]
             out[r["area"]] = _normalizar(a)
     return out
@@ -200,10 +227,25 @@ def marcar(usuario, tid, **campos):
     return nuevo
 
 
+DIAS_ACTIVIDAD = 14
+
+
+def dias_con_estudio(usuario, ahora=None):
+    """{área: en cuántos de los últimos 14 días (hoy incluido) hubo estudio}. Son días distintos y no minutos: una sola
+    sesión larga no pesa más que varias cortas. No cuenta lo que anota el sistema solo («nivel», «apunte_eval»)."""
+    hoy = time.localtime(ahora or time.time())
+    desde = time.mktime((hoy.tm_year, hoy.tm_mon, hoy.tm_mday - DIAS_ACTIVIDAD + 1, 0, 0, 0, 0, 0, -1))
+    return {r["area"]: r["n"] for r in filas(
+        """SELECT area, COUNT(DISTINCT date(fecha,'unixepoch','localtime')) n FROM actividad
+           WHERE usuario=? AND area IS NOT NULL AND fecha>=? AND tipo NOT IN ('nivel','apunte_eval') GROUP BY area""",
+        (usuario, desde))}
+
+
 def mapa(usuario):
     """Todo el currículo con dominio y bloqueo, para la pestaña Ruta (con la memoria actual de cada tema)."""
     import adaptativo
     avs = avances(usuario)
+    dias = dias_con_estudio(usuario)
     mem = adaptativo.memoria_por_tema(usuario)
     out = []
     for a in areas(usuario).values():
@@ -212,6 +254,7 @@ def mapa(usuario):
             mods.append({"ref": m["ref"], "t": m["t"], "nivel": m["nivel"], "pre": m["pre"],
                          "dominio": round(dominio_modulo(m, avs), 3),
                          "abierto": desbloqueado(m, avs, usuario),
+                         "lecturas": m.get("lecturas", []),
                          "temas": [{"id": t["id"], "t": t["t"], "d": t["d"],
                                     "estado": (avs.get(t["id"]) or {}).get("estado", "nuevo"),
                                     "dominio": round(dominio_tema(avs.get(t["id"])), 2),
@@ -221,6 +264,7 @@ def mapa(usuario):
         out.append({"id": a["id"], "nombre": a["nombre"], "icono": a.get("icono"), "color": a.get("color"),
                     "grupo": a.get("grupo"), "descripcion": a.get("descripcion"), "idioma": a.get("idioma"),
                     "recursos": a.get("recursos", []), "dominio": round(dom, 3), "modulos": mods,
+                    "dias14": dias.get(a["id"], 0),
                     "objetivo": a.get("objetivo"), "personal": bool(a.get("usuario"))})
     return out
 
@@ -412,3 +456,70 @@ def estado_objetivo(usuario, o):
 def modulo_area_nombre(ref, usuario=None):
     a = areas(usuario).get(ref.rpartition(".")[0])
     return a["nombre"] if a else ""
+
+
+IDIOMAS_CATALOGO = [
+    {"codigo": "es", "nombre": "Español", "en": "Spanish", "iso3": "spa"},
+    {"codigo": "en", "nombre": "Inglés", "en": "English", "iso3": "eng"},
+    {"codigo": "pt", "nombre": "Portugués", "en": "Portuguese", "iso3": "por"},
+    {"codigo": "fr", "nombre": "Francés", "en": "French", "iso3": "fra"},
+    {"codigo": "de", "nombre": "Alemán", "en": "German", "iso3": "deu"},
+    {"codigo": "it", "nombre": "Italiano", "en": "Italian", "iso3": "ita"},
+    {"codigo": "zh", "nombre": "Chino mandarín", "en": "Chinese Mandarin", "iso3": "zho"},
+    {"codigo": "ja", "nombre": "Japonés", "en": "Japanese", "iso3": "jpn"},
+    {"codigo": "ko", "nombre": "Coreano", "en": "Korean", "iso3": "kor"},
+    {"codigo": "ru", "nombre": "Ruso", "en": "Russian", "iso3": "rus"},
+]
+_IDIOMAS_POR_COD = {x["codigo"]: x for x in IDIOMAS_CATALOGO}
+_ALIAS_IDIOMA = {
+    "espanol": "es", "español": "es", "spanish": "es", "castellano": "es", "spa": "es",
+    "ingles": "en", "inglés": "en", "english": "en", "eng": "en",
+    "portugues": "pt", "portugués": "pt", "portuguese": "pt", "por": "pt",
+    "frances": "fr", "francés": "fr", "french": "fr", "fra": "fr", "fre": "fr",
+    "aleman": "de", "alemán": "de", "german": "de", "deutsch": "de", "deu": "de", "ger": "de",
+    "italiano": "it", "italian": "it", "ita": "it",
+    "chino": "zh", "chinese": "zh", "mandarin": "zh", "mandarín": "zh", "zho": "zh", "chi": "zh",
+    "japones": "ja", "japonés": "ja", "japanese": "ja", "jpn": "ja",
+    "coreano": "ko", "korean": "ko", "kor": "ko",
+    "ruso": "ru", "russian": "ru", "rus": "ru",
+}
+
+
+def normalizar_idioma(valor, defecto=""):
+    """Normaliza un código o nombre de idioma («en-US», «Inglés», «eng») a ISO 639-1 en minúsculas."""
+    v = re.split(r"[-_]", str(valor or "").strip().lower())[0]
+    if v in _IDIOMAS_POR_COD:
+        return v
+    if v in _ALIAS_IDIOMA:
+        return _ALIAS_IDIOMA[v]
+    return v if re.fullmatch(r"[a-z]{2}", v) else defecto
+
+
+def nombre_idioma(codigo, en_ingles=False):
+    c = normalizar_idioma(codigo)
+    info = _IDIOMAS_POR_COD.get(c)
+    if not info:
+        return c or str(codigo or "")
+    return info["en"] if en_ingles else info["nombre"]
+
+
+def iso3_idioma(codigo):
+    c = normalizar_idioma(codigo)
+    info = _IDIOMAS_POR_COD.get(c)
+    return info["iso3"] if info else ""
+
+
+def idiomas_de(perfil):
+    """Lista ordenada y única de idiomas que la persona domina: primero el nativo y luego idiomas_sabe."""
+    p = perfil or {}
+    nat = normalizar_idioma(p.get("idioma_nativo"), "es") or "es"
+    out = [nat]
+    brutos = p.get("idiomas_sabe")
+    if isinstance(brutos, str):
+        brutos = re.split(r"[,;\n]+", brutos)
+    for x in (brutos or []):
+        c = normalizar_idioma(x)
+        if c and c not in out:
+            out.append(c)
+    return out
+

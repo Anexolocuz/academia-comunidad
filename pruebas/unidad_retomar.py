@@ -17,7 +17,7 @@ import base  # noqa: E402
 base.iniciar()
 import lectura  # noqa: E402
 lectura.iniciar()
-import curriculo, adaptativo, verificacion  # noqa: E402,F401
+import curriculo, adaptativo, verificacion, ciencia  # noqa: E402,F401
 import lecciones as lec  # noqa: E402
 from base import ejecutar, fila  # noqa: E402
 
@@ -85,6 +85,47 @@ class Retomar(unittest.TestCase):
         ejecutar("UPDATE leccion SET contenido=? WHERE usuario=? AND tema=?",
                  ("## 🎯 Objetivos\n1. o\n\n## Parte 2 · P2\nx", U, self.t["id"]))
         self.assertIsNone(lec._retomar_partes(U, self.t["id"], lec.VERSION_LECCION))
+
+    def test_retoma_desde_parte_1_con_papers_sin_resumen(self):
+        # Caso real: falló tras guardar el plan (0 partes escritas), y `fuentes` trae papers sin `resumen` ni `tipo`
+        cabecera = "## 🎯 Objetivos\n1. o\n\n## 🗺️ Mapa de la lección\n..."
+        fuentes = [{"titulo": "p1", "url": "pu1", "tipo": "paper", "autores": "A", "anio": 2024, "revista": "",
+                    "citas": 5, "abierto": True, "n": "P1"}]
+        ejecutar("UPDATE leccion SET contenido=?, fuentes=? WHERE usuario=? AND tema=?",
+                 (cabecera, json.dumps(fuentes), U, self.t["id"]))
+        antes_buscar = ciencia.buscar
+        try:
+            # 1) Con caché vacío / sin red: no debe caer con KeyError: 'resumen' ni 'tipo'
+            ciencia.buscar = lambda *a, **k: []
+            ia = IAFalsa()
+            lec._leccion_a_fondo(ia, self.t, self.area, self.m, {}, U, lec.VERSION_LECCION)
+            partes = [p for p in ia.pedidos if p.startswith("Escribe ahora la PARTE")]
+            self.assertEqual(len(partes), 3)
+            self.assertTrue(partes[0].startswith("Escribe ahora la PARTE 1 de 3"))
+            self.assertEqual(fila("SELECT completa FROM leccion WHERE usuario=? AND tema=?", (U, self.t["id"]))["completa"], 1)
+
+            # 2) Con caché disponible: hidrata el resumen y lo incluye en el prompt de la Parte 1
+            ejecutar("UPDATE leccion SET contenido=?, fuentes=?, completa=0 WHERE usuario=? AND tema=?",
+                     (cabecera, json.dumps(fuentes), U, self.t["id"]))
+            ciencia.buscar = lambda *a, **k: [{"titulo": "p1", "url": "pu1", "doi": "", "tipo": "review",
+                                               "autores": "A", "anio": 2024, "revista": "", "citas": 5,
+                                               "abierto": True, "resumen": "Resumen recuperado del caché."}]
+            prompts_p1 = []
+            orig_chat = ia.chat
+
+            def capturar(mensajes, **kw):
+                if mensajes[-1]["content"].startswith("Escribe ahora la PARTE 1"):
+                    prompts_p1.append(mensajes[-1]["content"])
+                return orig_chat(mensajes, **kw)
+
+            ia2 = IAFalsa()
+            ia2.chat = capturar
+            lec._leccion_a_fondo(ia2, self.t, self.area, self.m, {}, U, lec.VERSION_LECCION)
+            self.assertEqual(len(prompts_p1), 1)
+            self.assertIn("Resumen recuperado del caché.", prompts_p1[0])
+            self.assertIn("review", prompts_p1[0])
+        finally:
+            ciencia.buscar = antes_buscar
 
 
 if __name__ == "__main__":

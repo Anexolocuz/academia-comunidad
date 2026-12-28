@@ -12,11 +12,13 @@
 """
 import email.utils
 import html
+import http.client
 import ipaddress
 import json
 import math
 import re
 import socket
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -579,6 +581,38 @@ def url_publica(url):
     return bool(ips) and all(ipaddress.ip_address(ip.split("%")[0]).is_global for ip in ips)
 
 
+def _validar_peer(sock):
+    """Bloquea DNS rebinding verificando la IP real ya conectada antes de enviar la petición HTTP."""
+    try:
+        ip = sock.getpeername()[0].split("%")[0]
+        if not ipaddress.ip_address(ip).is_global:
+            raise urllib.error.URLError("conexión a dirección no pública")
+    except ValueError:
+        raise urllib.error.URLError("dirección remota inválida")
+
+
+class _HTTPPublicConn(http.client.HTTPConnection):
+    def connect(self):
+        super().connect()
+        _validar_peer(self.sock)
+
+
+class _HTTPSPublicConn(http.client.HTTPSConnection):
+    def connect(self):
+        super().connect()
+        _validar_peer(self.sock)
+
+
+class _HTTPPublicHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_HTTPPublicConn, req)
+
+
+class _HTTPSPublicHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_HTTPSPublicConn, req)
+
+
 class _SoloPublicas(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         if not url_publica(newurl):
@@ -586,7 +620,40 @@ class _SoloPublicas(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-_abrir_publica = urllib.request.build_opener(_SoloPublicas).open
+_abrir_publica = urllib.request.build_opener(_HTTPPublicHandler, _HTTPSPublicHandler, _SoloPublicas).open
+
+
+_firmas = {}               # url → firma del último artículo leído (lo usa la capa de voces; ver fuentes_de)
+
+
+def firma_de(h):
+    """Quién firma el artículo según sus metadatos (JSON-LD o <meta name="author">); cadena vacía si no hay un nombre claro."""
+    def nombres(x):
+        if isinstance(x, list):
+            return [n for y in x for n in nombres(y)]
+        if isinstance(x, dict):
+            return [x.get("name")] if x.get("@type") in (None, "Person", ["Person"]) else []
+        return [x]
+
+    def autores(x):
+        if isinstance(x, list):
+            return [n for y in x for n in autores(y)]
+        if not isinstance(x, dict):
+            return []
+        return (nombres(x["author"]) if x.get("author") else []) or autores(x.get("@graph"))
+    crudos = []
+    for m in re.findall(r"<script[^>]+application/ld\+json[^>]*>(.*?)</script>", h, re.S | re.I)[:8]:
+        try:
+            crudos += autores(json.loads(m))
+        except (ValueError, RecursionError):
+            continue
+    if not crudos:
+        for m in re.findall(r"<meta\b[^>]*>", h, re.I):
+            if re.search(r"""name=["']author["']""", m, re.I):
+                crudos += re.findall(r"""content=["']([^"']+)""", m, re.I)
+    limpios = [_limpiar(str(x)) for x in crudos if x]
+    ok = [x for x in dict.fromkeys(limpios) if 2 <= len(x.split()) <= 5 and len(x) <= 60 and not re.search(r"[\d/@<>|]", x)]
+    return ", ".join(ok[:3])
 
 
 def _texto_articulo(url, largo=1800):
@@ -598,6 +665,9 @@ def _texto_articulo(url, largo=1800):
             h = r.read(800_000).decode(r.headers.get_content_charset() or "utf-8", "ignore")
     except Exception:
         return ""
+    if len(_firmas) > 500:
+        _firmas.clear()
+    _firmas[url] = firma_de(h)
     cuerpo = re.search(r"<article[^>]*>(.*?)</article>", h, re.S)   # si hay <article>, solo eso (menos menú y pie)
     ps = [_limpiar(p) for p in re.findall(r"<p[^>]*>(.*?)</p>", cuerpo.group(1) if cuerpo else h, re.S)]
     if cuerpo and sum(len(p) for p in ps) < 400:
@@ -634,11 +704,15 @@ def _dominio(url):
     return m.group(1).lower() if m else ""
 
 
+_candado_profundo = threading.Lock()
+
+
 def _guardar_profundo(nid, clave, valor):
-    n = fila("SELECT profundo FROM noticia WHERE id=?", (nid,))
-    pr = json.loads(n["profundo"]) if n and n["profundo"] else {}
-    pr[clave] = valor
-    ejecutar("UPDATE noticia SET profundo=? WHERE id=?", (json.dumps(pr, ensure_ascii=False), nid))
+    with _candado_profundo:        # comparar, explicar y voces pueden terminar a la vez: cada una escribe solo su clave
+        n = fila("SELECT profundo FROM noticia WHERE id=?", (nid,))
+        pr = json.loads(n["profundo"]) if n and n["profundo"] else {}
+        pr[clave] = valor
+        ejecutar("UPDATE noticia SET profundo=? WHERE id=?", (json.dumps(pr, ensure_ascii=False), nid))
 
 
 MIN_FUENTES = 5   # con menos medios que esto, se buscan más (antes 3)
@@ -685,6 +759,7 @@ def fuentes_de(nid, buscar_mas=True, largo=2600):
     for f, t in zip(out, textos):
         f["texto"] = t or f["resumen"]
         f["leido"] = bool(t)
+        f["firma"] = _firmas.get(f["url"], "")
     import verificacion as vf
     vf.marcar_fuentes(out)
     return cab, out
@@ -709,7 +784,24 @@ def esquema_comparacion(k):
         "required": ["afirmaciones", "diferencias", "enfoques", "contradicciones", "conclusion"]}
 
 
-def comparar(ctx, nid):
+def comparar(ctx, nid, con_voces=True):
+    """Compara los medios y, aparte, añade la capa de voces (`voces.py`). La comparación queda guardada antes: si las voces
+    fallan, no se pierde. La rutina diaria no pide voces, para no alargar la cola ni las búsquedas."""
+    r, fs = _comparar_medios(ctx, nid)
+    if con_voces:
+        import ia
+        import voces
+        try:
+            voces.capa(ctx, nid, fs)
+        except ia.Conflicto:       # otra app tiene la IA y aún no se empezó: la tarea vuelve a la cola
+            raise
+        except Exception as e:
+            print(f"voces de la noticia {nid}: {type(e).__name__}: {str(e)[:200]}", flush=True)
+            _guardar_profundo(nid, "voces", {"error": "No se pudieron preparar las voces: vuelve a intentarlo.", "creado": time.time()})
+    return r
+
+
+def _comparar_medios(ctx, nid):
     """Qué dice cada medio de la misma historia: afirmaciones ordenadas de la más
     común (todas las fuentes la dicen) a la menos común (solo una), diferencias de
     cifras o enfoque, lo que cada una omite y contradicciones."""
@@ -719,7 +811,7 @@ def comparar(ctx, nid):
     if len(fs) < 2:
         _guardar_profundo(nid, "comparacion", {"fuentes": fs and [{k: fs[0][k] for k in ("fuente", "titulo", "url", "origen")}],
                                               "solo_una": True, "creado": time.time()})
-        return {"solo_una": True}
+        return {"solo_una": True}, fs
     k = len(fs)
     bloque = "\n\n".join(f"### FUENTE {i}: {f['fuente']} ({f['fiabilidad']['tipo']}, fiabilidad "
                          f"{f['fiabilidad']['nivel']}/4)\nTítulo: {f['titulo']}\n{f['texto']}" for i, f in enumerate(fs))
@@ -751,7 +843,7 @@ def comparar(ctx, nid):
                     for f in fs]
     r["creado"] = time.time()
     _guardar_profundo(nid, "comparacion", r)
-    return r
+    return r, fs
 
 
 ESQUEMA_TARJETAS_NOTICIA = {"type": "object", "properties": {"tarjetas": {
@@ -840,7 +932,7 @@ def a_fondo_completo(ctx, nid):
         analizar(ctx, ids=[nid])
     pr = json.loads((fila("SELECT profundo FROM noticia WHERE id=?", (nid,)) or {}).get("profundo") or "{}")
     if "comparacion" not in pr:
-        comparar(ctx, nid)
+        comparar(ctx, nid, con_voces=False)
     pr = json.loads((fila("SELECT profundo FROM noticia WHERE id=?", (nid,)) or {}).get("profundo") or "{}")
     if "explicacion" not in pr:
         explicar(ctx, nid)

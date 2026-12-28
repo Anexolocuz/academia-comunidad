@@ -111,6 +111,21 @@ class Aislamiento(unittest.TestCase):
         r, _ = correr(codigo)
         self.assertFalse(r["casos"][0]["ok"])
 
+    def test_no_deja_unidades_fallidas_en_systemd(self):
+        """Un programa que agota la memoria muere a la fuerza: su scope no debe quedar «failed» en la sesión del usuario."""
+        def fallidas():
+            r = subprocess.run(["systemctl", "--user", "list-units", "--all", "--state=failed", "--type=scope", "--plain", "--no-legend"],
+                               capture_output=True, text=True, timeout=10)
+            return {x.split()[0] for x in r.stdout.splitlines() if x.startswith("run-")}
+        antes = fallidas()
+        r, _ = correr("def f(x):\n    b = []\n    while True:\n        b.append(bytearray(10**7))\n", [{"args": [1], "esperado": 1}])
+        self.assertTrue(r.get("error") or not r["casos"][0]["ok"])
+        nuevas = set()
+        for _ in range(8):                      # systemd marca la unidad un instante después
+            time.sleep(0.25)
+            nuevas |= fallidas() - antes
+        self.assertEqual(nuevas, set())
+
     def test_comparacion_distingue_tipos(self):
         r, _ = correr("def f(x):\n    return True\n", [{"args": [1], "esperado": 1}])
         self.assertFalse(r["casos"][0]["ok"])                       # True no es 1

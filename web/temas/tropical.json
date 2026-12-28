@@ -1,0 +1,6 @@
+{
+  "nombre": "Tropical",
+  "descripcion": "Alegre: turquesa con coral",
+  "claro": {"fondo": "#e3f5f1", "panel": "#ffffff", "panel2": "#cdebe4", "texto": "#0d2c2a", "suave": "#3f6460", "borde": "#a9d6cc", "acento": "#bb3325", "acento-t": "#ffffff", "bien": "#12663f", "mal": "#b3261e", "medio": "#7a4f00"},
+  "oscuro": {"fondo": "#062120", "panel": "#0c302e", "panel2": "#15433f", "texto": "#e0f7f2", "suave": "#96c4bc", "borde": "#23605a", "acento": "#ff9478", "acento-t": "#330b02", "bien": "#74d3a0", "mal": "#ff9a91", "medio": "#edbd62"}
+}

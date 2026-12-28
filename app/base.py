@@ -198,8 +198,12 @@ def iniciar():
 
 def ejecutar(sql, args=()):
     c = db()
-    cur = c.execute(sql, args)
-    c.commit()
+    try:
+        cur = c.execute(sql, args)
+        c.commit()
+    except Exception:
+        c.rollback()      # sin esto, el hilo se queda con la transacción abierta y nadie más puede escribir
+        raise
     return cur
 
 

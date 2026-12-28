@@ -44,15 +44,19 @@ def _guardar(filas_):
     if not filas_:
         return 0
     c = db()
-    for u, ts, fuente, tipo, objeto, valor, ctx, directo, ref in filas_:
-        datos = (u, ts, fuente, tipo, objeto, valor, json.dumps(ctx, ensure_ascii=False) if ctx else None, int(directo), ref)
-        if ref is None:
-            c.execute("INSERT INTO evento(usuario,ts,fuente,tipo,objeto,valor,contexto,directo,ref) VALUES(?,?,?,?,?,?,?,?,?)", datos)
-        else:
-            c.execute("""INSERT INTO evento(usuario,ts,fuente,tipo,objeto,valor,contexto,directo,ref) VALUES(?,?,?,?,?,?,?,?,?)
-                         ON CONFLICT(fuente, ref) WHERE ref IS NOT NULL DO UPDATE SET ts=excluded.ts, tipo=excluded.tipo,
-                         objeto=excluded.objeto, valor=excluded.valor, contexto=excluded.contexto, directo=excluded.directo""", datos)
-    c.commit()
+    try:
+        for u, ts, fuente, tipo, objeto, valor, ctx, directo, ref in filas_:
+            datos = (u, ts, fuente, tipo, objeto, valor, json.dumps(ctx, ensure_ascii=False) if ctx else None, int(directo), ref)
+            if ref is None:
+                c.execute("INSERT INTO evento(usuario,ts,fuente,tipo,objeto,valor,contexto,directo,ref) VALUES(?,?,?,?,?,?,?,?,?)", datos)
+            else:
+                c.execute("""INSERT INTO evento(usuario,ts,fuente,tipo,objeto,valor,contexto,directo,ref) VALUES(?,?,?,?,?,?,?,?,?)
+                             ON CONFLICT(fuente, ref) WHERE ref IS NOT NULL DO UPDATE SET ts=excluded.ts, tipo=excluded.tipo,
+                             objeto=excluded.objeto, valor=excluded.valor, contexto=excluded.contexto, directo=excluded.directo""", datos)
+        c.commit()
+    except Exception:
+        c.rollback()      # no dejar la base bloqueada para los demás hilos (ver base.ejecutar)
+        raise
     return len(filas_)
 
 

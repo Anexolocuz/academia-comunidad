@@ -86,10 +86,17 @@ class Acciones(unittest.TestCase):
 
     def test_margen_que_aprende(self):
         self.assertEqual(ac.margen_ia(U, "MAL")[0], 20)                 # sin historia: de fábrica
-        for k in range(6):   # la IA dijo 90 % y siempre bajó; la estadística decía 50 %
+        # 6 pronósticos en la misma semana cuentan como 1 semana: aún no ajusta el margen
+        for k in range(6):
             ejecutar("""INSERT INTO accion_pronostico(usuario,simbolo,creado,dias,precio,p_sube,datos,resultado)
                         VALUES(?,?,?,?,?,?,?,?)""",
-                     (U, "MAL", time.time() - k, 30, 100, 90, json.dumps({"base": {"p_sube": 50}}),
+                     (U, "MISMA", time.time() - k, 30, 100, 90, json.dumps({"base": {"p_sube": 50}}),
+                      json.dumps({"brier": 0.81, "subio": False, "acierto": False, "dentro_rango": True})))
+        self.assertEqual(ac.margen_ia(U, "MISMA")[0], 20)
+        for k in range(6):   # 6 semanas distintas: la IA dijo 90 % y siempre bajó; la estadística decía 50 %
+            ejecutar("""INSERT INTO accion_pronostico(usuario,simbolo,creado,dias,precio,p_sube,datos,resultado)
+                        VALUES(?,?,?,?,?,?,?,?)""",
+                     (U, "MAL", time.time() - k * 7 * DIA, 30, 100, 90, json.dumps({"base": {"p_sube": 50}}),
                       json.dumps({"brier": 0.81, "subio": False, "acierto": False, "dentro_rango": True})))
         self.assertLessEqual(ac.margen_ia(U, "MAL")[0], 10)
         self.assertEqual(ac.margen_ia("otra@persona", "MAL")[0], 20)    # el historial es de cada persona
@@ -106,11 +113,401 @@ class Acciones(unittest.TestCase):
         self.assertLessEqual(c["riesgo"]["volatilidad"], c["riesgo"]["suma_individual"] + 1e-9)   # diversificar no suma riesgo
         self.assertIsNone(ac.cartera("nadie@prueba"))
 
+    def test_cartera_festivos_distintos_calcula_riesgo_por_pares(self):
+        u = "pares@prueba"
+        ejecutar("DELETE FROM accion_vigilada WHERE usuario=?", (u,))
+        # Tres series: P1 y P2 operan todos los días (30 sesiones), P3 tiene solo 12 sesiones comunes con ambas
+        # (< 20 en intersección global), pero P1-P2 comparten >= 15 sesiones: prueba el cálculo por pares sin colapsar
+        ini = 1_700_000_000
+        s1 = [[ini + k * DIA, 100 + (k % 5), 105, 95, 1000, 100] for k in range(36) if k % 4 != 1]
+        s2 = [[ini + k * DIA, 50 + ((k * 3) % 4), 55, 45, 1000, 50] for k in range(36) if k % 4 != 2]
+        for sim, ser in (("P1", s1), ("P2", s2)):
+            ejecutar("""INSERT OR REPLACE INTO accion_info(simbolo,nombre,moneda,bolsa,tipo,sector,meta,serie,actualizado)
+                        VALUES(?,?,?,?,?,?,?,?,?)""",
+                     (sim, sim, "USD", "X", "acción", "Tec", json.dumps({"precio": ser[-1][1], "cambio": 0, "dividendos": []}),
+                      json.dumps(ser), time.time()))
+            ejecutar("""INSERT INTO accion_vigilada(usuario,simbolo,orden,alerta_pct,agregada,cantidad,precio_compra)
+                        VALUES(?,?,0,4,?,10,50)""", (u, sim, time.time()))
+        c = ac.cartera(u, moneda="USD")
+        self.assertIsNotNone(c["riesgo"])
+        self.assertGreater(c["riesgo"]["volatilidad"], 0)
+
     def test_alertas(self):
         v = {"simbolo": "AAA", "alerta_arriba": 150, "alerta_abajo": 90, "alerta_pct": 4}
         self.assertEqual([a["tipo"] for a in ac.alertas_de(v, {"precio": 160, "cambio": 5})], ["arriba", "movimiento"])
         self.assertEqual([a["tipo"] for a in ac.alertas_de(v, {"precio": 100, "cambio": 1})], [])
         self.assertEqual(ac.alertas_de(v, {"precio": None}), [])
+
+    def test_esquema_pronostico_acepta_probabilidad_cero_y_calibracion_con_tasa_base(self):
+        import ia
+        dato = {"resumen": "ok", "sesgo": "neutral", "p_sube": 0,
+                "escenarios": [{"titulo": f"E{k}", "que_pasaria": "x", "direccion": "lateral", "caso": "central",
+                                "probabilidad": 0 if k == 4 else 50, "por_que": "y", "noticias": [],
+                                "confirma": "c", "descarta": "d"} for k in range(5)],
+                "catalizadores": [], "a_favor": ["a"], "en_contra": ["b"], "vigilar": ["v"], "aprender": ["x"]}
+        self.assertEqual(ia.errores_esquema(dato, ac.ESQUEMA_PRONOSTICO), [])
+
+        u = "calbase@prueba"
+        ejecutar("DELETE FROM accion_pronostico WHERE usuario=?", (u,))
+        creado = datetime(2026, 10, 1, 22, 30).timestamp()
+        ejecutar("""INSERT INTO accion_pronostico(usuario,simbolo,creado,dias,precio,p_sube,datos)
+                    VALUES(?,?,?,?,?,?,?)""",
+                 (u, "EV1", creado, 30, 100.0, 70.0, json.dumps({"base": {"p_sube": 50.0}, "rango": {"bajo": 90.0, "alto": 120.0}})))
+        dia_30 = datetime(2026, 10, 31, 9, 30).timestamp()
+        dia_31 = datetime(2026, 11, 1, 9, 30).timestamp()
+        ejecutar("""INSERT OR REPLACE INTO accion_info(simbolo,nombre,moneda,bolsa,tipo,sector,meta,serie,actualizado)
+                    VALUES(?,?,?,?,?,?,?,?,?)""",
+                 ("EV1", "EV1", "USD", "X", "acción", "Tec", json.dumps({"precio": 110.0, "cambio": 0, "dividendos": []}),
+                  json.dumps([[dia_30, 110.0, 111.0, 109.0, 100, 109.0], [dia_31, 105.0, 106.0, 104.0, 100, 105.0]]),
+                  time.time()))
+        self.assertEqual(ac.evaluar(u), 1)
+        cal = ac.calibracion(u)
+        self.assertEqual((cal["n"], cal["aciertos"]), (1, 1))
+        self.assertIn("brier_base", cal)
+        self.assertIn("30", cal["por_horizonte"])
+        # Cerró con la vela exacta del día 30 (110.0), no la del día 31 (105.0)
+        res = json.loads(fila("SELECT resultado FROM accion_pronostico WHERE usuario=?", (u,))["resultado"])
+        self.assertEqual(res["precio_final"], 110.0)
+
+    def test_cotizar_incremental_5d_y_clasificar_en_lotes_de_12(self):
+        # 1) cotizar() usa 5d si serie_completa < 24h y conserva dividendos previos
+        guardar_info("INC", [100 + k for k in range(30)])
+        ejecutar("UPDATE accion_info SET actualizado=0, meta=? WHERE simbolo='INC'",
+                 (json.dumps({"precio": 129, "dividendos": [[1_700_000_000, 0.5]], "serie_completa": time.time() - 600}),))
+        orig_desc = ac._descargar
+        rangos_pedidos = []
+
+        def falso_desc(sim, rango="2y"):
+            rangos_pedidos.append((sim, rango))
+            ts_ult = ac.info(sim)["serie"][-1][0]
+            return {"nombre": "INC", "moneda": "USD", "bolsa": "X", "tipo": "acción",
+                    "meta": {"precio": 135.0, "previo": 129.0, "cambio": 4.65, "dividendos": None},
+                    "serie": [[ts_ult + DIA, 135.0, 136.0, 134.0, 1000, 130.0]]}
+
+        ac._descargar = falso_desc
+        try:
+            self.assertEqual(ac.cotizar(["INC"], 60), {})
+            self.assertEqual(rangos_pedidos, [("INC", "5d")])
+            i_inc = ac.info("INC")
+            self.assertEqual(len(i_inc["serie"]), 31)
+            self.assertEqual(i_inc["meta"]["dividendos"], [[1_700_000_000, 0.5]])
+        finally:
+            ac._descargar = orig_desc
+
+        # 2) clasificar() tolera una tanda fallida con ValueError y baja a 6
+        ejecutar("DELETE FROM accion_noticia WHERE simbolo='CL1'")
+        for k in range(14):
+            ejecutar("""INSERT INTO accion_noticia(simbolo,url,titulo,resumen,fuente,publicada,relacion,via)
+                        VALUES(?,?,?,?,?,?,?,?)""",
+                     ("CL1", f"https://ejemplo.com/{k}", f"Titular {k}", "r", "F", time.time() - k, "directa", "v"))
+
+        class CtxMock:
+            def __init__(self):
+                self.llamadas = 0
+                self.fases = []
+
+            def fase(self, x):
+                self.fases.append(x)
+
+            def chat(self, msgs, **kw):
+                self.llamadas += 1
+                if self.llamadas == 1:
+                    raise ValueError("JSON cortado")
+                n_items = msgs[-1]["content"].count("\n[") + (1 if "\nNOTICIAS:\n[" in msgs[-1]["content"] else 0)
+                return {"noticias": [{"i": idx, "relevante": True, "relacion": "directa", "via": "v",
+                                      "impacto": 1, "plazo": "días", "resumen": "ok"} for idx in range(n_items)]}
+
+        ctx = CtxMock()
+        hechas = ac.clasificar(ctx, "CL1", {"nombre": "CL1", "relaciones": {}}, tandas=2)
+        self.assertGreaterEqual(hechas, 6)
+
+    def test_acciones_diarias_sin_pronostico_si_actualiza_noticias(self):
+        import servidor, config
+        u = "diario@prueba"
+        ejecutar("DELETE FROM accion_vigilada WHERE usuario=?", (u,))
+        ejecutar("INSERT INTO accion_vigilada(usuario,simbolo,orden) VALUES(?,?,0)", (u, "NVDA"))
+        antes_cfg = config.C.get("acciones_pronostico_diario", True)
+        antes_cot, antes_ev, antes_not, antes_rel = ac.cotizar, ac.evaluar, ac.actualizar_noticias, servidor._encolar_relaciones
+        llamadas = []
+        config.C["acciones_pronostico_diario"] = False
+        ac.cotizar = lambda *a, **k: {}
+        ac.evaluar = lambda *a, **k: 0
+        ac.actualizar_noticias = lambda s, **k: llamadas.append(s) or {"nuevas": 0, "errores": []}
+        servidor._encolar_relaciones = lambda *a, **k: None
+        try:
+            servidor.acciones_diarias(u)
+            self.assertEqual(llamadas, ["NVDA"])
+        finally:
+            config.C["acciones_pronostico_diario"] = antes_cfg
+            ac.cotizar, ac.evaluar, ac.actualizar_noticias, servidor._encolar_relaciones = antes_cot, antes_ev, antes_not, antes_rel
+
+    def test_estado_mercado_y_vigencia_inteligente(self):
+        # Lunes 2026-11-23 12:00 EST (17:00 UTC): sesión regular abierta (09:30-16:00 EST)
+        ini = datetime(2026, 11, 23, 14, 30, tzinfo=ac.timezone.utc).timestamp()
+        fin = datetime(2026, 11, 23, 21, 0, tzinfo=ac.timezone.utc).timestamp()
+        meta = {"zona": "America/New_York", "mercado_inicio": ini, "mercado_cierre": fin,
+                "precio": 100.0, "dividendos": [], "serie_completa": ini}
+        self.assertEqual(ac.estado_mercado(meta, ini + 3600), "abierto")
+        self.assertEqual(ac._edad_maxima(meta, ini + 3600, 300, ini + 3900), 300)
+
+        # Ya cerró hoy (2 h después del cierre) y tenemos lectura posterior al cierre -> estira a 1 h
+        self.assertEqual(ac.estado_mercado(meta, fin + 7200), "cerrado")
+        self.assertEqual(ac._edad_maxima(meta, fin + 60, 300, fin + 7200), ac.COTIZACION_CERRADO)
+
+        # Fin de semana (sábado tras el cierre del viernes) -> estira a 4 h
+        ini_vie = datetime(2026, 11, 20, 14, 30, tzinfo=ac.timezone.utc).timestamp()
+        fin_vie = datetime(2026, 11, 20, 21, 0, tzinfo=ac.timezone.utc).timestamp()
+        sab = datetime(2026, 11, 21, 15, 0, tzinfo=ac.timezone.utc).timestamp()
+        meta_vie = {**meta, "mercado_inicio": ini_vie, "mercado_cierre": fin_vie}
+        self.assertEqual(ac.estado_mercado(meta_vie, sab), "cerrado")
+        self.assertEqual(ac._edad_maxima(meta_vie, fin_vie + 30, 300, sab), ac.COTIZACION_FINDE)
+
+    def test_singleflight_y_refresco_async_con_pares_y_cooldown(self):
+        import threading
+        u = "async@prueba"
+        ejecutar("DELETE FROM accion_vigilada WHERE usuario=?", (u,))
+        guardar_info("SF1", [100 + k for k in range(30)], moneda="USD")
+        ejecutar("UPDATE accion_info SET actualizado=0 WHERE simbolo IN ('SF1','USDCOP=X')")
+        ejecutar("""INSERT INTO accion_vigilada(usuario,simbolo,orden,alerta_pct,agregada,cantidad,precio_compra)
+                    VALUES(?,?,0,4,?,5,90)""", (u, "SF1", time.time()))
+
+        orig_desc = ac._descargar
+        conteo = {"SF1": 0, "USDCOP=X": 0}
+        lock_c = threading.Lock()
+        entrar = threading.Event()
+        liberar = threading.Event()
+
+        def falso_desc(sim, rango="2y"):
+            with lock_c:
+                conteo[sim] = conteo.get(sim, 0) + 1
+            if sim == "SF1":
+                entrar.set()
+                liberar.wait(timeout=3)
+            p = 4200.0 if sim == "USDCOP=X" else 132.0
+            return {"nombre": sim, "moneda": "COP" if sim == "USDCOP=X" else "USD", "bolsa": "X", "tipo": "acción",
+                    "meta": {"precio": p, "previo": p - 1, "cambio": 0.5, "dividendos": []},
+                    "serie": [[1_700_000_000 + k * DIA, p, p, p, 1000, p] for k in range(30)]}
+
+        ac._descargar = falso_desc
+        try:
+            # 1) Singleflight: dos hilos cotizando SF1 a la vez solo descargan 1 vez
+            res_hilos = []
+            t1 = threading.Thread(target=lambda: res_hilos.append(ac.cotizar(["SF1"], 60)))
+            t2 = threading.Thread(target=lambda: res_hilos.append(ac.cotizar(["SF1"], 60)))
+            t1.start()
+            entrar.wait(timeout=2)
+            t2.start()
+            time.sleep(0.05)
+            liberar.set()
+            t1.join(timeout=3)
+            t2.join(timeout=3)
+            self.assertEqual(conteo["SF1"], 1)
+            self.assertEqual(res_hilos, [{}, {}])
+
+            # 2) resumen(..., esperar=False) no bloquea, incluye USDCOP=X en el lote y cooldown limita forzar
+            ejecutar("UPDATE accion_info SET actualizado=0 WHERE simbolo IN ('SF1','USDCOP=X')")
+            conteo.clear()
+            with ac._refresco_lock:
+                ac._refrescos.pop(u, None)
+            r_ini = ac.resumen(u, refrescar=True, esperar=False)
+            self.assertEqual(len(r_ini), 1)
+            deadline = time.time() + 3
+            while time.time() < deadline and ac.estado_refresco(u)["corriendo"]:
+                time.sleep(0.02)
+            self.assertFalse(ac.estado_refresco(u)["corriendo"])
+            self.assertEqual(conteo.get("SF1"), 1)
+            self.assertEqual(conteo.get("USDCOP=X"), 1)
+
+            st1 = ac.refrescar_usuario(u, forzar=True)
+            self.assertTrue(st1["corriendo"])
+            deadline = time.time() + 3
+            while time.time() < deadline and ac.estado_refresco(u)["corriendo"]:
+                time.sleep(0.02)
+            st2 = ac.refrescar_usuario(u, forzar=True)
+            self.assertTrue(st2.get("omitido"))
+            self.assertGreater(st2.get("cooldown", 0), 0)
+        finally:
+            liberar.set()
+            ac._descargar = orig_desc
+
+    def test_yahoo_get_reutiliza_conexion_y_reintenta_429(self):
+        import gzip as _gzip
+        import http.client as _hc
+        llamadas = []
+
+        class RespFalsa:
+            def __init__(self, status, body, headers=None):
+                self.status = status
+                self.reason = "Too Many Requests" if status == 429 else "OK"
+                self._body = body
+                self.headers = headers or {}
+                self._h = self.headers
+
+            def read(self):
+                return self._body
+
+            def getheader(self, k, d=None):
+                return self._h.get(k, d)
+
+        class ConnFalsa:
+            def __init__(self, host, timeout=12):
+                self.host = host
+                self.timeout = timeout
+                self.reqs = 0
+
+            def request(self, metodo, ruta, headers=None):
+                self.reqs += 1
+                llamadas.append((self, metodo, ruta))
+
+            def getresponse(self):
+                if len(llamadas) == 1:
+                    return RespFalsa(429, b"rate limit")
+                return RespFalsa(200, _gzip.compress(b'{"ok":true}'), {"Content-Encoding": "gzip"})
+
+            def close(self):
+                pass
+
+        orig_conn, orig_sleep = _hc.HTTPSConnection, time.sleep
+        ac._yahoo_cerrar("query1.finance.yahoo.com")
+        _hc.HTTPSConnection = ConnFalsa
+        time.sleep = lambda _s: None
+        try:
+            out = ac._yahoo_get("https://query1.finance.yahoo.com/v8/finance/chart/NVDA?range=5d", intentos=2)
+            self.assertEqual(json.loads(out), {"ok": True})
+            self.assertEqual(len(llamadas), 2)
+            self.assertIs(llamadas[0][0], llamadas[1][0])   # misma conexión keep-alive reutilizada
+        finally:
+            ac._yahoo_cerrar("query1.finance.yahoo.com")
+            _hc.HTTPSConnection, time.sleep = orig_conn, orig_sleep
+
+    def test_lote_pre_post_y_respaldo_a_chart(self):
+        # 1) Pre-mercado y post-mercado en estado_mercado / _edad_maxima
+        pre_ini = datetime(2026, 11, 23, 9, 0, tzinfo=ac.timezone.utc).timestamp()
+        ini = datetime(2026, 11, 23, 14, 30, tzinfo=ac.timezone.utc).timestamp()
+        fin = datetime(2026, 11, 23, 21, 0, tzinfo=ac.timezone.utc).timestamp()
+        post_fin = datetime(2026, 11, 24, 1, 0, tzinfo=ac.timezone.utc).timestamp()
+        meta_ext = {"zona": "America/New_York", "pre_inicio": pre_ini, "pre_cierre": ini,
+                    "mercado_inicio": ini, "mercado_cierre": fin, "post_inicio": fin, "post_cierre": post_fin}
+        self.assertEqual(ac.estado_mercado(meta_ext, pre_ini + 600), "pre")
+        self.assertEqual(ac._edad_maxima(meta_ext, pre_ini + 60, 300, pre_ini + 600), 300)
+        self.assertEqual(ac.estado_mercado(meta_ext, fin + 600), "post")
+        self.assertEqual(ac._edad_maxima(meta_ext, fin + 60, 300, fin + 600), 300)
+        self.assertEqual(ac.estado_mercado(meta_ext, post_fin + 600), "cerrado")
+        self.assertEqual(ac._edad_maxima(meta_ext, post_fin + 10, 300, post_fin + 600), ac.COTIZACION_CERRADO)
+
+        # 2) cotizar() usa _descargar_lote para 5d y cae al chart (_yahoo_get) si el lote omite un símbolo
+        guardar_info("LOT1", [100 + k for k in range(30)])
+        guardar_info("FB1", [50 + k for k in range(30)])
+        ts_ant = ac.info("LOT1")["serie"][-1][0]
+        ts_hoy = ts_ant + DIA
+        for sim, p_ant in (("LOT1", 129.0), ("FB1", 79.0)):
+            ejecutar("UPDATE accion_info SET actualizado=0, meta=? WHERE simbolo=?",
+                     (json.dumps({"precio": p_ant, "dividendos": [[ts_ant - DIA, 0.25]],
+                                  "serie_completa": time.time() - 600}), sim))
+
+        orig_lote, orig_yget = ac._descargar_lote, ac._yahoo_get
+        lotes_pedidos, urls_chart = [], []
+
+        def falso_lote(sims):
+            lotes_pedidos.append(list(sims))
+            return {"LOT1": {
+                "symbol": "LOT1", "longName": "Lote Uno", "currency": "USD", "fullExchangeName": "NASDAQ",
+                "quoteType": "EQUITY", "marketState": "POST", "exchangeTimezoneName": "America/New_York",
+                "regularMarketPrice": 135.5, "regularMarketPreviousClose": 129.0, "regularMarketChangePercent": 5.04,
+                "regularMarketOpen": 130.0, "regularMarketDayHigh": 136.0, "regularMarketDayLow": 129.5,
+                "regularMarketVolume": 2000, "regularMarketTime": ts_hoy,
+                "postMarketPrice": 137.0, "postMarketChangePercent": 1.11, "postMarketTime": ts_hoy + 1800,
+            }}   # FB1 omitido a propósito para probar respaldo
+
+        def falso_yget(url, *a, **kw):
+            urls_chart.append(url)
+            return json.dumps({"chart": {"result": [{
+                "meta": {"longName": "Fallback Uno", "currency": "USD", "exchangeName": "NYSE",
+                         "instrumentType": "EQUITY", "regularMarketPrice": 82.0, "regularMarketTime": ts_hoy,
+                         "regularMarketChangePercent": 3.8},
+                "timestamp": [ts_hoy],
+                "indicators": {"quote": [{"close": [82.0], "high": [83.0], "low": [80.0], "open": [80.5], "volume": [500]}]},
+            }]}}).encode()
+
+        ac._descargar_lote, ac._yahoo_get = falso_lote, falso_yget
+        try:
+            err = ac.cotizar(["LOT1", "FB1"], 60)
+            self.assertEqual(err, {})
+            self.assertEqual(lotes_pedidos, [["LOT1", "FB1"]])
+            self.assertEqual(len(urls_chart), 1)
+            self.assertIn("FB1", urls_chart[0])
+            i_lot = ac.info("LOT1")
+            self.assertEqual(i_lot["meta"]["precio"], 135.5)
+            self.assertEqual(i_lot["meta"]["post_precio"], 137.0)
+            self.assertEqual(i_lot["meta"]["dividendos"], [[ts_ant - DIA, 0.25]])
+            self.assertEqual(len(i_lot["serie"]), 31)
+            self.assertEqual(i_lot["serie"][-1][1], 135.5)
+            self.assertEqual(ac.info("FB1")["meta"]["precio"], 82.0)
+        finally:
+            ac._descargar_lote, ac._yahoo_get = orig_lote, orig_yget
+
+    def test_normalizar_sectores_gbp_y_clasificacion_manual_e_ia(self):
+        # 1) Normalización de sectores y respaldo para 9508.T
+        self.assertEqual(ac.normalizar_sector("Utilities"), "Servicios públicos")
+        self.assertEqual(ac.normalizar_sector("Industrials"), "Industria")
+        self.assertEqual(ac.normalizar_sector("Productos industriales"), "Industria")
+        self.assertEqual(ac.normalizar_sector("Energy"), "Energía")
+        self.assertEqual(ac.normalizar_sector(None, "9508.T", "acción"), "Servicios públicos")
+        self.assertEqual(ac.normalizar_sector("-", "GEV", "acción"), "Industria")
+
+        # 2) Conversión de peniques GBp en cartera()
+        u = "clasif@prueba"
+        ejecutar("DELETE FROM accion_vigilada WHERE usuario=?", (u,))
+        guardar_info("UK1.L", [100 + k for k in range(30)], moneda="GBp")
+        guardar_info("GBPCOP=X", [5000.0 + k * 0 for k in range(30)], moneda="COP")
+        ejecutar("""INSERT INTO accion_vigilada(usuario,simbolo,orden,alerta_pct,agregada,cantidad,precio_compra)
+                    VALUES(?,?,0,4,?,10,100)""", (u, "UK1.L", time.time()))
+        c_uk = ac.cartera(u, moneda="COP", refrescar=False)
+        # 10 acciones * 129 GBp * (5000 / 100) = 64 500 COP (no 6 450 000)
+        self.assertAlmostEqual(c_uk["total"], 10 * 129 * 50.0, places=2)
+
+        # 3) Clasificación manual, temas por persona, protección contra IA y restauración
+        guardar_info("NV1", [100 + k for k in range(30)], sector="Technology")
+        guardar_info("EC1", [50 + k for k in range(30)], sector="Energy")
+        ejecutar("INSERT INTO accion_vigilada(usuario,simbolo,orden,alerta_pct,agregada) VALUES(?,?,1,4,?)",
+                 (u, "NV1", time.time()))
+        ejecutar("INSERT INTO accion_vigilada(usuario,simbolo,orden,alerta_pct,agregada) VALUES(?,?,2,4,?)",
+                 (u, "EC1", time.time()))
+
+        cl_man = ac.clasificar_manual(u, "NV1", {"tema": "Semiconductores e IA", "sector": "Technology",
+                                                "motivo": "Elegida a mano"})
+        self.assertEqual(cl_man["tema"], "Semiconductores e IA")
+        self.assertEqual(cl_man["sector"], "Tecnología")
+        self.assertEqual(cl_man["origen"], "manual")
+        self.assertTrue(any(t["clave"] == "Semiconductores e IA" for t in ac.temas(u)))
+        self.assertFalse(any(t["clave"] == "Semiconductores e IA" for t in ac.temas("otra@persona")))
+
+        class CtxClasif:
+            def __init__(self):
+                self.fases = []
+
+            def fase(self, x):
+                self.fases.append(x)
+
+            def chat(self, msgs, **kw):
+                txt = msgs[-1]["content"]
+                n = sum(1 for ln in txt.splitlines() if ln.startswith("["))
+                return {"acciones": [{"i": k, "tema": "Petróleo y Gas", "sector": "Energía",
+                                      "subtema": "", "motivo": "Productora de hidrocarburos"} for k in range(n)]}
+
+        # En modo automático, la IA clasifica UK1.L y EC1 (estaban en "otras") pero respeta NV1 (manual)
+        res_ia = ac.clasificar_ia(CtxClasif(), u, incluir_manuales=False, solo_pendientes=True)
+        self.assertEqual(res_ia["actualizadas"], 2)
+        items = {a["simbolo"]: a for a in ac.resumen(u, refrescar=False)}
+        self.assertEqual(items["NV1"]["tema"], "Semiconductores e IA")
+        self.assertEqual(items["NV1"]["clasif_origen"], "manual")
+        self.assertEqual(items["EC1"]["tema"], "Petróleo y Gas")
+        self.assertEqual(items["EC1"]["clasif_origen"], "ia")
+
+        # Restaurar automático devuelve NV1 a "otras"
+        cl_rest = ac.clasificar_manual(u, "NV1", {"restaurar": True})
+        self.assertEqual(cl_rest["tema"], "otras")
+        self.assertEqual(cl_rest["origen"], "auto")
 
 
 class Citas(unittest.TestCase):
@@ -627,6 +1024,45 @@ class PruebaCarrilNube(unittest.TestCase):
         finally:
             ia.pc_ocupado, ia.otros_modelos = antes
 
+    def test_dos_colas_rapida_y_larga(self):
+        """Pedido 2026-12-24: una cola prefiere lo que termina pronto y la otra lo largo, con cantidades configurables."""
+        import config
+        import ia
+        c = self._cola()[1]
+        antes = dict(config.C)
+        config.C.update(colas_separadas=True, cola_rapida=1, cola_larga=1, trabajos_nube=0, fondo_a_la_vez=1)
+        dur = {"leccion": 2400, "pronostico": 180, "tutor": 60}
+        try:
+            def T(tipo, prioridad):
+                t = ia.Trabajo(tipo, None, prioridad, "u", tipo)
+                return t
+            lec, pro, tut = (1, 1, T("leccion", 1)), (2, 2, T("pronostico", 2)), (0, 3, T("tutor", 0))
+            self.assertEqual((ia.paralelos(), ia.fondo_a_la_vez()), (2, 0))
+            self.assertIs(c._elegir([lec, pro], "local", 0, dur), pro)
+            self.assertIs(c._elegir([lec, pro], "local", 1, dur), lec)
+            self.assertIs(c._elegir([lec, pro, tut], "local", 1, dur), tut)     # lo que alguien espera, siempre primero
+            self.assertIs(c._elegir([lec], "local", 0, dur), lec)               # sin nada rápido, ayuda
+            config.C["colas_ayudan"] = False
+            self.assertIsNone(c._elegir([lec], "local", 0, dur))
+            self.assertIsNone(c._elegir([pro], "local", 1, dur))
+            config.C.update(cola_rapida=2, cola_larga=0)                        # sin cola larga, lo largo no se abandona
+            self.assertIs(c._elegir([lec], "local", 1, dur), lec)
+            config.C.update(cola_rapida=6, cola_larga=6)
+            self.assertEqual(ia.paralelos(), ia.MAX_PARALELOS)
+            config.C.update(cola_rapida=0, cola_larga=0)
+            self.assertEqual(ia.estimar([lec[2]], dur, 0), {})                  # las dos en 0 = pausa
+            config.C.update(cola_rapida=1, cola_larga=1, colas_ayudan=True)
+            l2, p2 = T("leccion", 1), T("pronostico", 2)
+            e = ia.estimar([lec[2], l2, pro[2], p2], dur, 1000.0)
+            self.assertEqual([e[t.id] for t in (lec[2], l2, pro[2], p2)], [(0, 2400), (360, 2760), (0, 180), (180, 360)])
+            corre = T("leccion", 1)
+            corre.estado, corre.inicio, corre.hilo = "corriendo", 1000.0 - 1200, 1
+            e = ia.estimar([corre, l2, p2], dur, 1000.0)
+            self.assertEqual((e[corre.id], e[p2.id], e[l2.id][0]), ((0, 1200), (0, 180), 180))
+        finally:
+            config.C.clear()
+            config.C.update(antes)
+
     def test_cola_en_pausa_cero(self):
         """`trabajos_paralelos` = 0 deja el carril local en pausa sin romper la estimación."""
         import config
@@ -692,10 +1128,16 @@ class PruebaCrossrefRespaldo(unittest.TestCase):
     def setUp(self):
         base.ejecutar("DELETE FROM kv WHERE k LIKE 'papers:%'")
         import ciencia
-        self.ciencia, self.orig = ciencia, (ciencia._consultar, ciencia._crossref)
+        self.ciencia = ciencia
+        self.orig = (ciencia._consultar, ciencia._crossref, ciencia._arxiv, ciencia._doaj, ciencia._hal, ciencia._europepmc)
+        ciencia._arxiv = lambda *a, **kw: []
+        ciencia._doaj = lambda *a, **kw: []
+        ciencia._hal = lambda *a, **kw: []
+        ciencia._europepmc = lambda *a, **kw: []
 
     def tearDown(self):
-        self.ciencia._consultar, self.ciencia._crossref = self.orig
+        c = self.ciencia
+        c._consultar, c._crossref, c._arxiv, c._doaj, c._hal, c._europepmc = self.orig
         base.ejecutar("DELETE FROM kv WHERE k LIKE 'papers:%'")
 
     def _cr(self, titulo, doi):
@@ -836,7 +1278,7 @@ class PruebaCasosVelasComposicion(unittest.TestCase):
         f = ac.familia("SPY")
         self.assertIsNotNone(f)
         self.assertIn("^GSPC", f["simbolos"] + ["^GSPC"])
-        self.assertIsNone(ac.familia("NVDA"))
+        self.assertIsNone(ac.familia("KO"))
         self.assertTrue({"SPY", "VOO", "IVV", "RSP", "QQQ", "^DJI", "^RUT"} <= set(f["simbolos"]))
 
 
@@ -868,16 +1310,20 @@ class PruebaFamiliaEnergia(unittest.TestCase):
     def test_cada_simbolo_va_a_su_familia(self):
         self.assertEqual(ac.familia("GEV")["clave"], "energia")
         self.assertEqual(ac.familia("ISA.CL")["clave"], "energia")
+        self.assertEqual(ac.familia("NVDA")["clave"], "tecnologia")
+        self.assertEqual(ac.familia("BESI.AS")["clave"], "tecnologia")
         self.assertEqual(ac.familia("SPY")["clave"], "sp500")
         self.assertEqual(ac.familia("^GSPC")["clave"], "sp500")
-        self.assertIsNone(ac.familia("NVDA"))
+        self.assertIsNone(ac.familia("KO"))
 
     def test_solo_el_nucleo_y_el_ancla_entran_en_la_rutina_diaria_de_la_ia(self):
         self.assertFalse(ac.pronostico_bajo_demanda("GEV"))      # lo pidió la persona
+        self.assertFalse(ac.pronostico_bajo_demanda("NVDA"))     # núcleo de tecnología
         self.assertFalse(ac.pronostico_bajo_demanda("^GSPC"))    # ancla del S&P 500
-        self.assertFalse(ac.pronostico_bajo_demanda("NVDA"))     # fuera de toda familia
+        self.assertFalse(ac.pronostico_bajo_demanda("KO"))       # fuera de toda familia
         self.assertTrue(ac.pronostico_bajo_demanda("XLU"))
         self.assertTrue(ac.pronostico_bajo_demanda("IBE.MC"))
+        self.assertTrue(ac.pronostico_bajo_demanda("MU"))
         self.assertTrue(ac.pronostico_bajo_demanda("SPY"))
 
     def test_agregar_la_familia_reparte_nucleo_y_grupo(self):
@@ -906,6 +1352,29 @@ class PruebaFamiliaEnergia(unittest.TestCase):
         r = next(x for x in ac.lista(self.u) if x["simbolo"] == "GEV")
         self.assertIsNone(r["grupo"])
         self.assertEqual(r["alerta_pct"], 4)
+
+    def test_familia_tecnologia_y_microchips(self):
+        f = next(x for x in ac.FAMILIAS if x["clave"] == "tecnologia")
+        todos = [s for g in f["grupos"] for s, _ in g[1]]
+        self.assertGreaterEqual(len(todos), 80)
+        self.assertEqual(len(todos), len(set(todos)), "símbolos repetidos en tecnología")
+        self.assertTrue(all(ac.valido(s) for s in todos))
+        self.assertTrue(all(q and len(q) > 8 for g in f["grupos"] for _, q in g[1]))
+        self.assertTrue(set(f["nucleo"]) <= set(todos))
+        otros = [s for x in ac.FAMILIAS if x is not f for g in x["grupos"] for s, _ in g[1]]
+        self.assertFalse(set(todos) & set(otros), "un símbolo no puede estar en dos familias")
+        self.assertEqual(ac.pais_de("BESI.AS"), "🇳🇱 Países Bajos")
+        self.assertEqual(ac.pais_de("2454.TW"), "🇹🇼 Taiwán")
+
+        ac.vigilar(self.u, "NVDA")   # ya vigilada en lista principal no se duplica
+        hechos, fallidos = ac.agregar_familia(self.u, "tecnologia")
+        self.assertEqual(fallidos, {})
+        self.assertNotIn("NVDA", hechos)
+        filas_ = ac.lista(self.u)
+        self.assertEqual(len(filas_), len(todos))
+        principal = {r["simbolo"] for r in filas_ if not r["grupo"]}
+        self.assertEqual(principal, set(f["nucleo"]))
+        self.assertTrue(all(r["grupo"] == "tecnologia" and r["alerta_pct"] == 0 for r in filas_ if r["grupo"]))
 
 
 class PruebaDividendosYVista(unittest.TestCase):
@@ -980,17 +1449,86 @@ class PruebaDividendosYVista(unittest.TestCase):
         u = "resumen@prueba"
         ejecutar("DELETE FROM accion_vigilada WHERE usuario=?", (u,))
         guardar_info("GEV", [880.0, 887.85])
-        guardar_info("NVDA", [100.0, 101.0])
-        for k, sim in enumerate(("GEV", "NVDA")):
+        guardar_info("KO", [100.0, 101.0])
+        for k, sim in enumerate(("GEV", "KO")):
             ejecutar("INSERT INTO accion_vigilada(usuario,simbolo,orden) VALUES(?,?,?)", (u, sim, k))
         ejecutar("UPDATE accion_info SET sector='Industrials' WHERE simbolo='GEV'")
         r = {x["simbolo"]: x for x in ac.resumen(u, refrescar=False)}
-        self.assertEqual((r["GEV"]["tema"], r["GEV"]["nucleo"], r["GEV"]["sector"]), ("energia", True, "Industrials"))
-        self.assertEqual((r["NVDA"]["tema"], r["NVDA"]["nucleo"]), ("otras", False))
+        self.assertEqual((r["GEV"]["tema"], r["GEV"]["nucleo"], r["GEV"]["sector"]), ("energia", True, "Industria"))
+        self.assertEqual((r["KO"]["tema"], r["KO"]["nucleo"]), ("otras", False))
         self.assertIn("rend", r["GEV"]["dividendo"])
         self.assertEqual((r["GEV"]["subtema"], r["GEV"]["pais"]), ("equipos", "🇺🇸 Estados Unidos"))
-        self.assertIsNone(r["NVDA"]["subtema"])
+        self.assertIsNone(r["KO"]["subtema"])
         self.assertEqual([t["clave"] for t in ac.temas()][-1], "otras")
+
+    def test_estrella_se_puede_agregar_y_quitar_en_cualquier_accion(self):
+        u = "estrella@prueba"
+        ejecutar("DELETE FROM accion_vigilada WHERE usuario=?", (u,))
+        guardar_info("GEV", [100.0, 102.0])
+        guardar_info("KO", [200.0, 205.0])
+        for k, sim in enumerate(("GEV", "KO")):
+            ejecutar("INSERT INTO accion_vigilada(usuario,simbolo,orden) VALUES(?,?,?)", (u, sim, k))
+        # Por defecto: GEV hereda estrella del núcleo de energía; KO no
+        r0 = {x["simbolo"]: x["nucleo"] for x in ac.resumen(u, refrescar=False)}
+        self.assertEqual(r0, {"GEV": True, "KO": False})
+        # Se puede quitar a GEV y poner a KO
+        self.assertFalse(ac.alternar_estrella(u, "GEV"))
+        self.assertTrue(ac.alternar_estrella(u, "KO"))
+        r1 = {x["simbolo"]: x["nucleo"] for x in ac.resumen(u, refrescar=False)}
+        self.assertEqual(r1, {"GEV": False, "KO": True})
+        with self.assertRaises(ValueError):
+            ac.alternar_estrella(u, "MSFT")
+
+    def test_disponibilidad_colombia_cubre_bvc_mgc_eeuu_indices_y_extranjeras(self):
+        c_bvc = ac.disponibilidad_colombia("ISA.CL", {"tipo": "acción", "moneda": "COP"})
+        self.assertTrue(c_bvc["disponible"])
+        self.assertEqual((c_bvc["modalidad"], c_bvc["nemotecnico_co"], c_bvc["moneda_compra"]), ("bvc", "ISA", "COP"))
+        self.assertTrue(any("trii" in b["nombre"] for b in c_bvc["brokers"]))
+
+        c_mgc = ac.disponibilidad_colombia("GEV", {"tipo": "acción", "moneda": "USD"})
+        self.assertTrue(c_mgc["disponible"])
+        self.assertEqual((c_mgc["modalidad"], c_mgc["nemotecnico_co"], c_mgc["moneda_compra"]), ("mgc", "GEVCO", "COP"))
+        self.assertTrue(any("Bancolombia" in b["nombre"] for b in c_mgc["brokers"]))
+
+        c_eeuu = ac.disponibilidad_colombia("TLN", {"tipo": "acción", "moneda": "USD"})
+        self.assertTrue(c_eeuu["disponible"])
+        self.assertEqual((c_eeuu["modalidad"], c_eeuu["moneda_compra"]), ("eeuu", "USD"))
+        self.assertTrue(any("tyba" in b["nombre"] for b in c_eeuu["brokers"]))
+
+        c_idx = ac.disponibilidad_colombia("^GSPC", {"tipo": "índice", "moneda": "USD"})
+        self.assertFalse(c_idx["disponible"])
+        self.assertEqual(c_idx["modalidad"], "indice")
+
+        c_ext = ac.disponibilidad_colombia("ENR.DE", {"tipo": "acción", "moneda": "EUR"})
+        self.assertFalse(c_ext["disponible"])
+        self.assertEqual(c_ext["modalidad"], "extranjera")
+
+    def test_descarga_lote_noticias_solo_lista_principal(self):
+        u = "lote@prueba"
+        ejecutar("DELETE FROM accion_vigilada WHERE usuario=?", (u,))
+        ejecutar("INSERT INTO accion_vigilada(usuario,simbolo,orden,grupo) VALUES(?,?,?,NULL)", (u, "GEV", 0))
+        ejecutar("INSERT INTO accion_vigilada(usuario,simbolo,orden,grupo) VALUES(?,?,?,NULL)", (u, "ISA.CL", 1))
+        ejecutar("INSERT INTO accion_vigilada(usuario,simbolo,orden,grupo) VALUES(?,?,?,'energia')", (u, "NRG", 2))
+        llamadas = []
+        orig = ac.actualizar_noticias
+
+        def falso(sim, forzar=False):
+            llamadas.append((sim, forzar))
+            return {"nuevas": 2, "errores": []}
+
+        ac.actualizar_noticias = falso
+        try:
+            ac.actualizar_noticias_lote(u, forzar=True)
+            for _ in range(50):
+                st = ac.estado_noticias_lote(u)
+                if not st["corriendo"]:
+                    break
+                time.sleep(0.02)
+            self.assertFalse(st["corriendo"])
+            self.assertEqual((st["hechas"], st["total"], st["nuevas"]), (2, 2, 4))
+            self.assertEqual(llamadas, [("GEV", True), ("ISA.CL", True)])
+        finally:
+            ac.actualizar_noticias = orig
 
 
 class PruebaReporteCalibracion(unittest.TestCase):

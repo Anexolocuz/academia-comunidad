@@ -41,6 +41,8 @@ app/
                  terminadas, avance por actividad (/api/lectura/sesion; la interfaz lo mide en web/app.js «LECT»)
   noticias.py    regiones (config() = config/fuentes.json + datos/regiones.json; ranking(regiones={id: 0-3})), RSS, agrupación, análisis (lee el artículo completo), síntesis, lecturas en idiomas,
                  comparar() entre medios y explicar() a fondo (columna noticia.profundo)
+  voces.py       capa «Voces» (profundo.voces, aparte de la comparación): quién habla con cita comprobada, espectro y opinión pública con
+                 conectores opcionales (Hacker News, Bluesky, Mastodon, X). Trabajo `voces`: siempre en la IA local
   ciencia.py     documentos científicos de OpenAlex (caché 30 días en kv papers:<consulta>, consultas en inglés por módulo)
   mercado.py     referente de lo que pide hoy el mercado por área (kv mercado:<area>, 30 días) y nivel de mercado
   acciones.py    💹 acciones vigiladas: Yahoo Finance (buscar, cotizar: serie diaria de 2 años en accion_info),
@@ -50,6 +52,9 @@ app/
                  casos() (5 zonas excluyentes del peor al mejor caso, suman 100), patrones_velas() (martillos y demás,
                  con su historia a 5 sesiones; la serie guarda también la apertura), composicion() (posiciones de un
                  fondo/índice por stockanalysis.com, caché 7 días en accion_composicion) y familia() (S&P 500 y rivales; también la de ⚡ energía eléctrica, datos y tipo de energía en familia_energia.py; `grupo` en accion_vigilada), dividendos_de() (dividendos de Yahoo en `meta.dividendos`, rendimiento 12/24 meses) y vista_de()/guardar_vista() (agrupar en dos niveles, ordenar; `kv acciones_vista:<persona>`)
+  certificado.py certificado propio para el HTTPS de casa: lo crea el instalador y lo renueva el servidor con la misma clave (sin openssl)
+  vincular.py    vincular celulares: código de un uso, token por dispositivo (tabla `dispositivo`, solo el hash), direcciones
+                 cifradas, huella SPKI y HTTPS propio opcional (`puerto_tls`); la identidad se decide en `servidor.py` (`_rutear`)
   nube.py        API de IA opcional: proveedores (OpenAI-compatibles y Anthropic), privacidad (`limpiar`), gasto y topes, reajuste
                  de parámetros, respaldo en la IA local; `intentar()` lo llama `Contexto._chat`
   secretos.py    datos/secretos.json (clave de la API, token de Telegram), permiso 600
@@ -62,7 +67,10 @@ app/
   metricas.py    F1: catálogo de 54 métricas (origen D/I, fórmula, ventana, decisión, muestra mínima), confianza, `usable()`, ajustes por persona
                  (mal/ignorar/familia apagada), foto diaria `metrica_valor` y tendencia
   medicion.py    F2: banco de pruebas de la IA (variantes de modelo, fuentes congeladas, comprobaciones objetivas, juez anónimo, lectura ciega, informe)
+  calidad.py     Control de calidad configurable (`qa_reglas` sin IA, `qa_local`, `qa_externo`) y tabla `calidad_hallazgo`; `POST /api/leccion/ejercicios` regenera solo quiz y tarjetas
 pruebas/humo.py  arranca en carpeta temporal y comprueba páginas, versión y protecciones de seguridad
+pruebas/unidad_calidad.py unittest del motor de calidad (reglas, examinador ciego, aislamiento por usuario, CLI externo simulado)
+pruebas/unidad_actividades.py unittest de regresión (errores SSE de Hermes/IA, reserva en nube, `maxima` sin ejercicios, `/api/visto`)
 pruebas/unidad.py unittest sin internet ni IA: cálculos de acciones (RSI, tasa base, cartera, margen) y caché de áreas
 pruebas/unidad_salud.py unittest de la fase F0: problemas, diario y conciliación de la cola, rutina diaria, línea base y vigía
 pruebas/unidad_metricas.py unittest de la fase F1: eventos sin duplicados, aislamiento entre perfiles, valores de las métricas, confianza y ajustes
@@ -70,7 +78,7 @@ pruebas/unidad_medicion.py unittest de la fase F2: puntuación objetiva, anonimi
 Dockerfile, docker-compose.yml, docker/   imagen sin root + perfiles ollama/buscador + GPU NVIDIA/AMD + asistentes
 instalar.py      instalador (Windows/macOS/Linux) con auto-escaneo, --auto y arranque automático
 web/temas/       paletas de color (JSON de tokens CSS) e index.json
-web/             index.html, app.js (vistas por hash #/…), cuaderno.js (lienzo S Pen), acciones.js (💹), salud.js (🩺), metricas.js (🔬), eventos.js (eventos de la interfaz), nube.js (modo corto, avisos, API), estilo.css, vendor/ (KaTeX, marked, DOMPurify)
+web/             index.html, app.js (vistas por hash #/…), nav.js (las 5 secciones y qué vista va en cada una), hoy.js (vista Hoy y su mapa de áreas), fuentes/ (letras con licencia OFL), cuaderno.js (lienzo S Pen), acciones.js (💹), salud.js (🩺), metricas.js (🔬), eventos.js (eventos de la interfaz), nube.js (modo corto, avisos, API), vincular.js (📱 vincular celular), voces.js (🗣️ voces de una noticia), estilo.css, vendor/ (KaTeX, marked, DOMPurify, qrcode-generator)
 curriculo/       un JSON por área
 config/          fuentes.json
 ```
@@ -165,7 +173,7 @@ memoria); pruebas en `prueba_nivel` (`POST /api/prueba` retoma la abierta, `GET 
 `POST /api/prueba/respuesta {id,i,j}`, `POST /api/prueba/resultado {id}`, `GET /api/pruebas`); Ubícame en
 kv `ubicacion:<u>:<clave>` (`GET/POST /api/ubicacion/estado`).
 
-Acciones: `GET /api/acciones[?rapido=1]` (lista + calibración; rapido = sin pedir precios) · `GET /api/acciones/buscar?q=`
+Acciones: `GET /api/acciones[?rapido=1]` (lista + calibración; devuelve lo guardado sin bloquear y refresca vencidos en segundo plano; rapido = sin pedir precios) · `POST/GET /api/acciones/refrescar` (refresco forzado en segundo plano con enfriamiento y consulta de progreso) · `POST /api/acciones/clasificar` (clasificación/agrupación manual por persona) · `POST /api/acciones/clasificar_ia` (clasificación en cola de IA) · `GET /api/acciones/buscar?q=`
 · `POST /api/acciones/vigilar|quitar {simbolo}` · `/api/acciones/ajustar {simbolo, alerta_arriba, alerta_abajo,
 alerta_pct, nota}` · `/api/acciones/orden {simbolos}` · `GET /api/accion?s=` (vista previa si no es de tu lista) ·
 `POST /api/accion/noticias {simbolo}` · `/api/accion/pronostico {simbolo, dias, p_usuario?}` · `/api/accion/relaciones
@@ -183,6 +191,11 @@ verificación e historial de la persona: qué opción equivocada eligió y con q
 [{tema, pregunta, opciones, veredicto, real?, nota}]}`; veredictos `ok · matiz · ambigua · clave_mal · sin_correcta ·
 mal_planteada · errata`). Tabla `auditoria_pregunta` (`app/auditoria.py`): el Reto y el examen aplican la clave corregida o
 descartan la pregunta; nada recalifica resultados ya guardados.
+
+Dos colas (2026-12-24): con `colas_separadas`, los primeros `cola_rapida` hilos locales prefieren las tareas cuya mediana real
+no pasa de `cola_rapida_min` minutos y los siguientes `cola_larga` las demás (`ia.clase`, `Cola._elegir`). Reemplaza a
+`trabajos_paralelos` y `fondo_a_la_vez`. Lo que alguien espera en pantalla (prioridad 0) va primero en las dos. Con
+`colas_ayudan` una cola sin tareas propias toma de la otra. `POST /api/ruta/reencolar_todas {simular?, solo_marcadas?}` re-encola todas las rutas.
 
 Cola (2026-11-18): `fondo_a_la_vez` (1 por defecto) limita las tareas de fondo simultáneas; los demás slots quedan para lo
 que una persona espera en pantalla. `/api/cola` trae `eta_inicio`/`eta_fin` por tarea (segundos desde ahora), `eta_mias` y
@@ -209,7 +222,7 @@ La Academia es a propósito **«cruda»**: sin frameworks ni dependencias, para 
 4. **Lecciones a fondo** — `lecciones.py`: primero un plan, luego cada parte en la misma conversación (contexto
    compartido), con fuentes web (SearXNG) y papers (OpenAlex) citados. Todo prompt está en ese archivo.
 5. **Memoria** — FSRS-4.5 (`fsrs.py`, 80 líneas) decide cuándo repasar cada tarjeta.
-6. **Interfaz** — HTML + JS sin frameworks: `web/app.js` tiene una vista por ruta (`VISTAS.hoy`, `VISTAS.ajustes`…)
+6. **Interfaz** — HTML + JS sin frameworks: `web/app.js` tiene una vista por ruta (`VISTAS.ajustes`…; `VISTAS.hoy` está en `web/hoy.js`)
    que pinta con plantillas; markdown con marked + DOMPurify y fórmulas con KaTeX (incluidos en `web/vendor/`).
 7. **Instalar en todos lados** — `instalar.py` solo usa la biblioteca estándar y sabe dejarla arrancando sola en
    systemd, Windows y macOS. Docker es la misma app en una imagen `python:slim`.

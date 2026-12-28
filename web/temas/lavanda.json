@@ -1,0 +1,6 @@
+{
+  "nombre": "Lavanda",
+  "descripcion": "Soñadora y tranquila: violetas suaves",
+  "claro": {"fondo": "#f1eef8", "panel": "#fdfcff", "panel2": "#e4def2", "texto": "#241c38", "suave": "#5d5376", "borde": "#cfc6e3", "acento": "#6a45b8", "acento-t": "#ffffff", "bien": "#12663f", "mal": "#b3261e", "medio": "#7a4f00"},
+  "oscuro": {"fondo": "#15111f", "panel": "#1f1930", "panel2": "#2c2442", "texto": "#ece7f7", "suave": "#b3a8cc", "borde": "#423761", "acento": "#bda2ff", "acento-t": "#1a0f33", "bien": "#74d3a0", "mal": "#ff9a91", "medio": "#edbd62"}
+}

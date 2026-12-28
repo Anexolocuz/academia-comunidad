@@ -26,6 +26,10 @@ def texto_perfil(perfil):
         partes.append(f"Metas: {p['metas']}")
     if p.get("estilo"):
         partes.append(f"Prefiere: {p['estilo']}")
+    ids = cur.idiomas_de(p)
+    nat = cur.nombre_idioma(ids[0])
+    extra = [cur.nombre_idioma(c) for c in ids[1:]]
+    partes.append(f"Idioma nativo: {nat}." + (f" También sabe leer/estudiar en: {', '.join(extra)}." if extra else ""))
     if p.get("adaptacion"):
         partes.append(f"Lo que muestran sus datos de aprendizaje: {p['adaptacion']}. Adáptate a esto "
                       "(conecta con lo que olvidó si viene al caso, usa el método que le funciona).")
@@ -43,14 +47,14 @@ SISTEMA_BASE = (
     "Si no estás seguro de un dato, dilo; nunca inventes cifras, fechas, citas ni fuentes.")
 
 
-def _fuentes_para(t, area):
-    """Fuentes de partida de una lección: búsqueda agresiva (verificacion.py) en español, con Wikipedia, .edu y .gov,
-    ordenada por fiabilidad y con máximo 2 por dominio."""
+def _fuentes_para(t, area, idiomas=None):
+    """Fuentes de partida de una lección: búsqueda agresiva (verificacion.py) adaptada a los idiomas de la persona,
+    con Wikipedia, .edu y .gov, ordenada por fiabilidad y con máximo 2 por dominio."""
     if area.get("grupo") == "Idiomas":
         return []
     import verificacion as vf
     q = f'{t["t"]} {t["d"]}'.strip()
-    return vf.buscar_fuentes([q, f'{t["t"]} {area["nombre"]}'], n=6, academicas=False, leer=False)
+    return vf.buscar_fuentes([q, f'{t["t"]} {area["nombre"]}'], n=6, academicas=False, leer=False, idiomas=idiomas)
 
 
 def contexto_tema(tid, usuario):
@@ -87,9 +91,9 @@ def generar_leccion(ctx, tid, usuario, perfil, forzar=False, maxima=False):
     t, area, m = contexto_tema(tid, usuario)
     if previa and previa["completa"] == 0 and (previa["version"] or 1) >= VERSION_MAXIMA:
         maxima = True   # a medias a máxima profundidad: se retoma en esa versión (si no, empezaría de cero)
-    if maxima and previa and (previa["version"] or 1) >= VERSION_MAXIMA and previa["completa"] != 0:
-        return {"tema": tid, "ya": True}   # ya está a máxima profundidad
-    if previa and not forzar and not maxima and previa["completa"] != 0:
+    if not forzar and previa and previa["completa"] != 0 and (
+        not maxima or (previa["version"] or 1) >= VERSION_MAXIMA
+    ):
         if previa["ejercicios"] is None:  # quedó a medias (p. ej. se reinició el PC): solo faltan ejercicios
             ctx.fase("Creando ejercicios y tarjetas")
             ej = generar_ejercicios(ctx, t, area, previa["contenido"])
@@ -105,16 +109,21 @@ def generar_leccion(ctx, tid, usuario, perfil, forzar=False, maxima=False):
 def _leccion_idioma(ctx, t, area, m, perfil, usuario):
     tid = t["id"]
     vecinos = [x["t"] for x in m["temas_obj"]]
+    ids = cur.idiomas_de(perfil)
+    nat = cur.nombre_idioma(ids[0])
+    audiencia = "para hispanohablante" if ids[0] == "es" else f"para hablante nativo de {nat}"
+    puente = [cur.nombre_idioma(c) for c in ids[1:]]
+    nota_puente = f" (también domina {', '.join(puente)})" if puente else ""
     guia = (
-        f"Lección de {area['nombre']} ({area.get('examen', '')}) para hispanohablante, completa y profunda. Estructura en markdown:\n"
-        "## 🎯 Qué vas a poder decir/entender\n## 🗣 Pronunciación y escritura (sonidos difíciles para hispanohablantes, "
+        f"Lección de {area['nombre']} ({area.get('examen', '')}) {audiencia}{nota_puente}, completa y profunda. Estructura en markdown:\n"
+        "## 🎯 Qué vas a poder decir/entender\n## 🗣 Pronunciación y escritura (sonidos difíciles para su idioma nativo, "
         "trazos/romanización, tonos o acento si aplica)\n"
         "## 📘 Gramática explicada a fondo: la regla, POR QUÉ funciona así, tablas (conjugaciones, partículas, casos…), "
         "excepciones, y al menos 8 ejemplos (escritura original, romanización, traducción)\n"
         "## 🧩 Vocabulario clave (tabla: palabra | pronunciación | significado | ejemplo), 15-25 palabras, agrupadas por tema\n"
         "## 💬 Diálogo realista (10-14 líneas) con romanización y traducción, y notas sobre las expresiones que usa\n"
         "## 📖 Lectura (8-12 frases) con su traducción debajo\n## 🔍 Matices: registro formal/informal, cuándo NO usar esto\n"
-        "## ⚠️ Errores típicos de hispanohablantes\n"
+        "## ⚠️ Errores típicos de hablantes de su idioma nativo\n"
         "## 🏋️ Practica tú (8 ejercicios: traducir, completar, transformar y uno de redactar; soluciones dentro de "
         "<details><summary>Solución</summary>...</details>)\n## 🌏 Nota cultural")
     prompt = (f"Área: {area['nombre']} · Módulo: {m['t']} (nivel {m['nivel']}: {NIVEL_TXT[m['nivel']]})\n"
@@ -149,10 +158,11 @@ ESQUEMA_PLAN = {"type": "object", "properties": {
     "required": ["pregunta_guia", "prerrequisitos", "objetivos", "consulta_cientifica", "partes"]}
 
 
-def _fuentes_web(texto, vistas, n):
+def _fuentes_web(texto, vistas, n, consultas_en=(), idiomas=None):
     import verificacion as vf
     out = []
-    for f in vf.buscar_fuentes([texto], n=n + 3, academicas=False, leer=False):
+    for f in vf.buscar_fuentes([texto], consultas_en=consultas_en, n=n + 3, academicas=False, leer=False,
+                               idiomas=idiomas):
         if f["url"] not in vistas:
             vistas.add(f["url"])
             out.append(f)
@@ -170,14 +180,26 @@ def _papers(consulta, vistas, n):
     return out[:n]
 
 
+def _expandir_citas(texto):
+    """Expande citas científicas agrupadas [P1, P2] → [P1] [P2] (sin tocar intervalos matemáticos tipo [1, 2] ni x[1, 2])."""
+    def rep(m):
+        tokens = re.findall(r"P\d{1,3}", m.group(1))
+        return " ".join(f"[{t}]" for t in tokens) if tokens else m.group(0)
+    return re.sub(r"(?<![\w\)\]])\[(P\d{1,3}(?:\s*[,;]\s*P\d{1,3})+)\]", rep, str(texto or ""))
+
+
 def limpiar_citas(texto, n_web, n_papers):
     """Quita las citas [n] o [Pn] que apuntan a una fuente que no existe (la IA a veces cita de más): una cita
     falsa da apariencia de respaldo que no tiene. No toca índices de código o matemáticas (`x[3]`, `a[1]`)."""
+    texto = _expandir_citas(texto)
+
     def web(m):
-        return m.group(0) if int(m.group(1)) <= n_web else ""
+        v = int(m.group(1))
+        return m.group(0) if 1 <= v <= n_web else ""
 
     def pap(m):
-        return m.group(0) if int(m.group(1)) <= n_papers else ""
+        v = int(m.group(1))
+        return m.group(0) if 1 <= v <= n_papers else ""
     texto = re.sub(r"(?<![\w\)\]])\[(\d{1,3})\]", web, texto)
     return re.sub(r"(?<![\w\)\]])\[P(\d{1,3})\]", pap, texto)
 
@@ -192,6 +214,23 @@ def _bloque(fuentes, papers, w0, p0):
         partes.append("Documentos científicos reales de OpenAlex (cítalos como [Pn] SOLO si de verdad tratan esto; "
                       "usa lo que dice su resumen, sin inventar resultados):\n" + ciencia.bloque_prompt(papers, p0))
     return "\n\n".join(partes)
+
+
+def _hidratar_papers(papers, consulta, n):
+    """Al retomar sin ninguna parte escrita, `fuentes` no guarda `resumen`: lo recupera del caché de OpenAlex."""
+    if not papers or not consulta or all(p.get("resumen") for p in papers):
+        return papers
+    import ciencia
+    por_clave = {}
+    for q in ciencia.buscar(consulta, n + 2):
+        for k in (q.get("doi"), q.get("url"), q.get("titulo")):
+            if k:
+                por_clave[k.lower()] = q
+    out = []
+    for p in papers:
+        hit = next((por_clave[k.lower()] for k in (p.get("url"), p.get("titulo")) if k and k.lower() in por_clave), None)
+        out.append({**p, "resumen": hit.get("resumen", ""), "tipo": hit.get("tipo", "")} if hit else p)
+    return out
 
 
 def _retomar_partes(usuario, tid, version):
@@ -227,6 +266,7 @@ def _leccion_a_fondo(ctx, t, area, m, perfil, usuario, version=VERSION_LECCION):
     P = PROFUNDIDAD[version]
     tid = t["id"]
     vecinos = [x["t"] for x in m["temas_obj"]]
+    idiomas_usr = cur.idiomas_de(perfil)
     vistas_w, vistas_p = set(), set()
     retomada = _retomar_partes(usuario, tid, version)
     if retomada:
@@ -235,7 +275,7 @@ def _leccion_a_fondo(ctx, t, area, m, perfil, usuario, version=VERSION_LECCION):
     else:
         ctx.fase("Buscando fuentes y documentos científicos")
         import aportadas
-        fuentes = [f for f in aportadas.fuentes_de(usuario, tid) + _fuentes_para(t, area)
+        fuentes = [f for f in aportadas.fuentes_de(usuario, tid) + _fuentes_para(t, area, idiomas=idiomas_usr)
                    if not (f["url"] in vistas_w or vistas_w.add(f["url"]))]    # las que aportó la persona, primero
     nivel_txt = NIVEL_TXT[m["nivel"]]
     prompt_plan = (
@@ -264,7 +304,8 @@ def _leccion_a_fondo(ctx, t, area, m, perfil, usuario, version=VERSION_LECCION):
                          {"role": "assistant", "content": texto_i}]
         vistas_w.update(f["url"] for f in todas_f)
         vistas_p.update(p["url"] for p in todos_p)
-        papers = list(todos_p) if len(textos) == 1 else []   # sin partes aún: la 1.ª lleva los papers del tema
+        # sin partes aún: la 1.ª lleva los papers del tema (hidratando resumen desde caché si falta)
+        papers = _hidratar_papers(list(todos_p), plan.get("consulta_cientifica"), P["papers_tema"]) if len(textos) == 1 else []
     else:
         ctx.fase("Planeando la lección a fondo")
         esquema = json.loads(json.dumps(ESQUEMA_PLAN))
@@ -303,7 +344,8 @@ def _leccion_a_fondo(ctx, t, area, m, perfil, usuario, version=VERSION_LECCION):
         if i < len(textos) - 1:     # ya escrita antes del reinicio
             continue
         ctx.fase(f"Buscando fuentes de la parte {i + 1}/{len(partes)}")
-        nf = _fuentes_web(f"{p['busqueda']}", vistas_w, P["web"])
+        cen = [p["busqueda_en"]] if ("en" in idiomas_usr and p.get("busqueda_en")) else ()
+        nf = _fuentes_web(f"{p['busqueda']}", vistas_w, P["web"], consultas_en=cen, idiomas=idiomas_usr)
         np_ = _papers(p["busqueda_en"], vistas_p, P["papers"])
         w0, p0 = len(todas_f) + 1, len(todos_p) + 1
         todas_f += nf
@@ -357,7 +399,7 @@ def _leccion_a_fondo(ctx, t, area, m, perfil, usuario, version=VERSION_LECCION):
     textos.append(cierre)
     guardar(1)
     ctx.fase("Creando ejercicios y tarjetas")
-    ejercicios = generar_ejercicios(ctx, t, area, cierre, mensajes)
+    ejercicios = generar_ejercicios(ctx, t, area, "\n\n".join(textos), mensajes)
     ejecutar("UPDATE leccion SET ejercicios=? WHERE usuario=? AND tema=?",
              (json.dumps(ejercicios, ensure_ascii=False), usuario, tid))
     return {"tema": tid}
@@ -607,6 +649,128 @@ ESQUEMA_EJERCICIOS = {
     "required": ["quiz", "tarjetas"]}
 
 
+def _pregunta_valida(x):
+    """Valida una pregunta del quiz (incluyendo 4 opciones no vacías ni duplicadas para `opcion`)."""
+    if not isinstance(x, dict) or x.get("tipo") not in ("opcion", "abierta"):
+        return False
+    if not str(x.get("pregunta") or "").strip() or not str(x.get("explicacion") or "").strip():
+        return False
+    if x["tipo"] == "abierta":
+        return "correcta" in x and isinstance(x.get("opciones"), list)
+    ops = [str(o).strip() for o in (x.get("opciones") or []) if str(o).strip()]
+    c = x.get("correcta")
+    if len(ops) != 4 or len({o.lower() for o in ops}) != 4:
+        return False
+    if not isinstance(c, int) or isinstance(c, bool) or not (0 <= c < 4):
+        return False
+    x["opciones"] = ops
+    return True
+
+
+def _sanear_ejercicios(dato):
+    """Si la última tarjeta o pregunta quedó truncada/incompleta pero hay al menos 5 completas (minItems),
+    descarta las incompletas en vez de tirar toda la lección."""
+    if not isinstance(dato, dict):
+        return dato
+    out = dict(dato)
+    if isinstance(out.get("tarjetas"), list):
+        ok = [x for x in out["tarjetas"]
+              if isinstance(x, dict) and str(x.get("frente") or "").strip() and str(x.get("reverso") or "").strip()]
+        if len(ok) >= 5:
+            out["tarjetas"] = ok[:18]
+    if isinstance(out.get("quiz"), list):
+        ok_q = [x for x in out["quiz"] if _pregunta_valida(x)]
+        if len(ok_q) >= 5:
+            out["quiz"] = ok_q[:10]
+    return out
+
+
+def _compactar_leccion(contenido, limite=22000):
+    """Extrae objetivos + muestra equilibrada de cada sección ## para evitar desbordar la caché KV al hacer JSON."""
+    partes = re.split(r"(?m)(?=^## )", str(contenido or ""))
+    partes = [p.strip() for p in partes if p.strip()]
+    if not partes or len(contenido or "") <= limite:
+        return (contenido or "")[:limite]
+    por_parte = max(900, limite // len(partes))
+    return "\n\n".join(p[:por_parte] for p in partes)[:limite]
+
+
+def opciones_sesgadas(q):
+    """True si la opción correcta es >15 % más larga que el mayor distractor (y >45 chars)."""
+    if q.get("tipo", "opcion") != "opcion":
+        return False
+    ops = q.get("opciones") or []
+    c = q.get("correcta")
+    if len(ops) != 4 or not isinstance(c, int) or isinstance(c, bool) or not (0 <= c < 4):
+        return False
+    lens = [len(str(o)) for o in ops]
+    otros = max(lens[:c] + lens[c + 1:])
+    return lens[c] > otros * 1.15 and lens[c] > 45
+
+
+def equilibrar_opciones(ctx, preguntas):
+    """Reequilibra en una llamada breve los distractores de preguntas con sesgo de longitud (sin cambiar `correcta`)."""
+    indices = [i for i, q in enumerate(preguntas or []) if opciones_sesgadas(q)]
+    if not indices or not ctx:
+        return preguntas
+    lote = indices[:8]
+    esquema = {"type": "object", "properties": {"ajustes": {
+        "type": "array", "minItems": 1, "maxItems": len(lote),
+        "items": {"type": "object", "properties": {
+            "i": {"type": "integer", "minimum": 0, "maximum": len(preguntas) - 1},
+            "opciones": {"type": "array", "minItems": 4, "maxItems": 4, "items": {"type": "string"}}},
+            "required": ["i", "opciones"]}}},
+        "required": ["ajustes"]}
+    detalle = "\n\n".join(
+        f"[{i}] Pregunta: {preguntas[i]['pregunta']}\nCorrecta (índice {preguntas[i]['correcta']}): "
+        f"{preguntas[i]['opciones'][preguntas[i]['correcta']]}\nOpciones actuales: {json.dumps(preguntas[i]['opciones'], ensure_ascii=False)}"
+        for i in lote)
+    try:
+        r = ctx.chat([{"role": "system", "content": SISTEMA_BASE},
+                      {"role": "user", "content": (
+                          "En estas preguntas de opción múltiple, la respuesta correcta es mucho más larga y detallada que los distractores "
+                          "y delata la respuesta. Reescribe SOLO los 3 distractores para que tengan longitud, detalle técnico y estilo "
+                          "plausibles parecidos a la correcta, SIN cambiar el texto ni el índice de la opción correcta ni volver verdadero "
+                          f"ningún distractor.\n\n{detalle}\nJSON compacto.")}],
+                     max_tokens=260 * len(lote) + 150, temperatura=0.3, esquema=esquema, mostrar=False)
+        for aj in r.get("ajustes", []):
+            idx = aj["i"]
+            if idx not in lote:
+                continue
+            ops_n = aj["opciones"]
+            c = preguntas[idx]["correcta"]
+            # Verifica que la correcta siga en su índice o al menos intacta en contenido
+            orig_c = str(preguntas[idx]["opciones"][c]).strip()
+            if len(ops_n) == 4 and all(str(x).strip() for x in ops_n) and str(ops_n[c]).strip() == orig_c:
+                preguntas[idx]["opciones"] = ops_n
+    except Exception as e:
+        print(f"equilibrar_opciones: no se pudo reequilibrar ({e})")
+    return preguntas
+
+
+def verificar_claves(ctx, titulo, preguntas, minimo=1):
+    """Segunda lectura independiente a temperatura 0: descarta preguntas cuya clave correcta resulte ambigua."""
+    if not ctx or not preguntas:
+        return list(preguntas or [])
+    confirmadas = []
+    esquema_r = {"type": "object", "properties": {"respuesta": {"type": "integer", "minimum": 0, "maximum": 3}},
+                 "required": ["respuesta"]}
+    for q in preguntas:
+        if q.get("tipo", "opcion") != "opcion" or len(q.get("opciones") or []) != 4:
+            confirmadas.append(q)
+            continue
+        ops = "\n".join(f"{i}. {o}" for i, o in enumerate(q["opciones"]))
+        try:
+            a = ctx.chat([{"role": "system", "content": "Respondes preguntas de opción múltiple con rigor. Devuelve solo el índice (0-3) de la ÚNICA opción correcta."},
+                          {"role": "user", "content": f"Tema: {titulo}\n\n{q['pregunta']}\n\n{ops}"}],
+                         max_tokens=120, temperatura=0.0, esquema=esquema_r, mostrar=False)
+            if a.get("respuesta") == q["correcta"]:
+                confirmadas.append(q)
+        except Exception:
+            confirmadas.append(q)
+    return confirmadas if len(confirmadas) >= minimo else list(preguntas)
+
+
 def generar_ejercicios(ctx, t, area, contenido, previos=None):
     idioma = area.get("idioma")
     extra = (f"Las tarjetas de idioma: frente = palabra o frase en {area['nombre']} (escritura original), "
@@ -621,12 +785,20 @@ def generar_ejercicios(ctx, t, area, contenido, previos=None):
         "correcta (para las abiertas: la respuesta modelo).\n"
         f"2) tarjetas: 10 a 16 tarjetas para repetición espaciada que cubran cada parte. {extra}\n"
         "Fórmulas en LaTeX corto entre $...$, sin \\text. Responde solo JSON compacto.")
-    if previos:  # misma conversación: llama.cpp reutiliza la caché y no relee la lección
-        mensajes = previos + [{"role": "assistant", "content": contenido}, {"role": "user", "content": prompt}]
-    else:
-        mensajes = [{"role": "system", "content": SISTEMA_BASE},
-                    {"role": "user", "content": prompt + "\n\nLECCIÓN:\n" + contenido[:30000]}]
-    return ctx.chat(mensajes, max_tokens=4500, temperatura=0.4, esquema=ESQUEMA_EJERCICIOS)
+    compacto = [{"role": "system", "content": SISTEMA_BASE},
+                {"role": "user", "content": prompt + "\n\nLECCIÓN:\n" + _compactar_leccion(contenido)}]
+    largo_prev = sum(len(str(m.get("content") or "")) for m in (previos or []))
+    usar_prev = bool(previos) and largo_prev <= 20000
+    mensajes = (previos + [{"role": "assistant", "content": contenido}, {"role": "user", "content": prompt}]) if usar_prev else compacto
+    try:
+        res = ctx.chat(mensajes, max_tokens=4500, temperatura=0.4, esquema=ESQUEMA_EJERCICIOS, sanear=_sanear_ejercicios)
+    except ValueError:
+        if not usar_prev:
+            raise
+        res = ctx.chat(compacto, max_tokens=4500, temperatura=0.4, esquema=ESQUEMA_EJERCICIOS, sanear=_sanear_ejercicios)
+    if res.get("quiz"):
+        equilibrar_opciones(ctx, res["quiz"])
+    return res
 
 
 # ------------------------------------------------------- corregir respuestas
@@ -709,6 +881,7 @@ def prueba_nivel(ctx, ref, usuario):
     r = ctx.chat([{"role": "system", "content": SISTEMA_BASE}, {"role": "user", "content": prompt}],
                  max_tokens=700 * len(temas) + 600, temperatura=0.85, esquema=esquema_prueba(len(temas)),
                  semilla=random.randint(1, 2 ** 31))
+    equilibrar_opciones(ctx, r.get("preguntas") or [])
     for p in r["preguntas"]:                       # índice local → índice real del tema en el módulo
         p["tema"] = temas[min(p["tema"], len(temas) - 1)]["i"]
     kv_set(clave, (hechas + [p["pregunta"] for p in r["preguntas"]])[-80:])
@@ -970,7 +1143,11 @@ def crear_area(ctx, usuario, perfil, nombre, descripcion):
     r = ctx.chat([{"role": "system", "content": SISTEMA_BASE}, {"role": "user", "content": prompt}],
                  max_tokens=4500, temperatura=0.3, esquema=esquema)
     base_id = re.sub(r"[^a-z0-9]+", "_", nombre.lower().translate(str.maketrans("áéíóúñü", "aeiounu"))).strip("_")[:24] or "area"
-    area_id = f"p_{base_id}"
+    area_id, k = f"p_{base_id}", 1
+    # El id es único en toda la Academia: si ese nombre ya es de OTRA persona, la mía lleva número (antes la reemplazaba)
+    while (otra := fila("SELECT usuario FROM area_extra WHERE id=?", (area_id,))) and otra["usuario"] != usuario:
+        k += 1
+        area_id = f"p_{base_id}_{k}"
     ids = set()
     mods = []
     for m in sorted(r["modulos"], key=lambda m: m["nivel"]):
@@ -983,8 +1160,10 @@ def crear_area(ctx, usuario, perfil, nombre, descripcion):
                 if ia._confianza(x["url"]) > 1][:5]
     area = {"id": area_id, "nombre": r["nombre"] or nombre, "icono": (r["icono"] or "📘")[:2], "grupo": r["grupo"],
             "color": "#00a8a8", "descripcion": r["descripcion"], "usuario": usuario, "recursos": recursos, "modulos": mods}
-    ejecutar("INSERT OR REPLACE INTO area_extra(id,usuario,datos,creado) VALUES(?,?,?,?)",
-             (area_id, usuario, json.dumps(area, ensure_ascii=False), time.time()))
+    if not ejecutar("""INSERT INTO area_extra(id,usuario,datos,creado) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE
+                       SET datos=excluded.datos, creado=excluded.creado WHERE area_extra.usuario=excluded.usuario""",
+                    (area_id, usuario, json.dumps(area, ensure_ascii=False), time.time())).rowcount:
+        raise RuntimeError("otra persona acaba de crear un área con ese nombre: vuelve a intentarlo")
     return {"area": area_id}
 
 

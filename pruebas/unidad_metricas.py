@@ -51,8 +51,11 @@ def m(u, id_, ahora=AHORA):
 
 def limpiar():
     for t in ("actividad", "repaso", "tarjeta", "lectura", "avance", "evento", "reexplicacion", "parte_estado", "metrica_ajuste",
-              "metrica_valor", "entrega", "objetivo", "leccion", "verificacion", "trabajo_hecho"):
-        ejecutar(f"DELETE FROM {t}")
+              "metrica_valor", "entrega", "objetivo", "leccion", "verificacion", "trabajo_hecho", "prueba_nivel", "chequeo"):
+        try:
+            ejecutar(f"DELETE FROM {t}")
+        except Exception:
+            pass
     ejecutar("DELETE FROM kv WHERE k LIKE 'evento_marca:%' OR k LIKE 'metricas_off:%'")
 
 

@@ -11,7 +11,9 @@
 3. Haz el **quiz** (80 % o más = tema dominado) y entrega un **ejercicio** (escrito, foto o cuaderno).
 4. Explícalo con tus palabras en **Feynman**.
 
-## Las pestañas
+## Dónde está cada cosa
+
+Cinco secciones (a la izquierda en el PC, abajo en el celular): **Hoy**, **Aprender**, **Noticias**, **Progreso** y **Más** (Ajustes).
 
 | | Para qué |
 |---|---|
@@ -20,17 +22,16 @@
 | 🔁 Repasar | Tarjetas que vuelven justo antes de que las olvides |
 | ✍️ Cuaderno | Escribir a mano (lápiz o dedo); la IA lo revisa |
 | 💬 Tutor | Pregúntale a la IA |
-| 🌍 Noticias | Lo importante de tus áreas y de las regiones que elijas, comparado entre medios |
+| 🌍 Noticias | Lo importante de tus áreas y de las regiones que elijas, comparado entre medios. En 🔎 A fondo, 🗣️ Voces te dice quién habla, qué interés tiene y qué opina la gente |
 | 🎯 Objetivos | Escribe una meta (y en cuánto tiempo): la IA arma la ruta completa hasta la **frontera** (investigación actual, renovada cada mes), con papers para leer guiados y evaluación de tus ideas |
 | 📈 Cómo aprendes | Tu progreso, tu memoria y tu nivel |
 | 🔭 Horizonte | Cuánto te falta para cada nivel a tu ritmo real, y cuánto antes llegas si te enfocas |
 | 🧪 Chequeo | Examen semanal de lo aprendido |
 | 💹 Acciones | Tus acciones con precio, alertas, noticias que las mueven (directas y por competidores, proveedores, economía…) y un pronóstico de lo **muy probable** a lo **poco probable**, que luego se compara con lo que pasó. Si anotas cuántas tienes, 💼 Mi cartera te dice cuánto vale todo y si estás muy concentrado. Hay un grupo plegable ⚡ con la energía eléctrica del mundo (unas 220 empresas, sin alertas). Con «⚙️ Cómo ver mi lista» las agrupas por tema, tipo de energía (renovables, nucleares…), dividendos (las que pagan de mayor a menor), país o sector. No es consejo para comprar o vender |
-| ⋯ Más | En el celular, arriba: Verificar, Horizonte, Cómo aprendes, Chequeo y Pruebas |
 
 **Consejo:** poco cada día rinde más que mucho un solo día.
 
 
 ## ⚡ Reto y 🧠 Índice
 
-Toca **⚡ Reto** (en Hoy o en el menú): 10 preguntas, ~5 minutos, y tu Índice sube o baja según lo que sabes sin mirar. Más en [INDICE.md](INDICE.md).
+Toca **⚡ Reto** (en Hoy o en Aprender): 10 preguntas, ~5 minutos, y tu Índice sube o baja según lo que sabes sin mirar. Más en [INDICE.md](INDICE.md).

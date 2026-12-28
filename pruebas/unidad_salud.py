@@ -1,5 +1,6 @@
 """Pruebas de la fase F0 (salud, diario de la cola, línea base y vigía). Se corren aparte de `unidad.py` para no
 tocar el mismo archivo que otras ventanas de trabajo: `python3 pruebas/unidad_salud.py`. Usan una carpeta temporal."""
+import json
 import os
 import sys
 import tempfile
@@ -7,6 +8,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 RAIZ = Path(__file__).resolve().parent.parent
 _TMP = tempfile.TemporaryDirectory()
@@ -176,6 +178,18 @@ class Vigia(unittest.TestCase):
         self.assertIn("81", m[0])
         e, m = vigia.decidir(e, foto, None, 30)
         self.assertEqual(m, [])                                      # media no se recuerda cada 6 h
+
+    def test_reposo_dice_apagado_pero_la_unidad_fallo_es_una_caida(self):
+        """reposo anota «apagado» para todo lo que no corre: con la unidad en «failed» el vigía callaba una caída real."""
+        with tempfile.TemporaryDirectory() as casa:
+            d = Path(casa) / ".local/state/reposo"
+            d.mkdir(parents=True)
+            for modo, unidad, pausada in (("apagado", "failed", False), ("apagado", "inactive", True),
+                                          ("deep_sleep", "inactive", True), ("activo", "active", False)):
+                (d / "estado.json").write_text(json.dumps({"ts": time.time(), "servicios": {"academia": {"modo_actual": modo}}}))
+                with mock.patch.object(vigia.Path, "home", return_value=Path(casa)), \
+                     mock.patch.object(vigia.subprocess, "run", return_value=mock.Mock(stdout=unidad + "\n")):
+                    self.assertEqual(vigia.pausa_externa(), pausada, (modo, unidad))
 
     def test_caida_no_declara_recuperado_lo_que_no_puede_ver(self):
         e, _ = vigia.decidir({}, {"problemas": [{"id": "disco", "gravedad": "alta", "texto": "poco disco"}]}, None, 5)

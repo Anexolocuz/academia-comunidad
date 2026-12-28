@@ -18,10 +18,12 @@ perfil ve solo la suya.
 import json
 import shutil
 import statistics
+import subprocess
 import threading
 import time
 import traceback
 from datetime import datetime
+from pathlib import Path
 
 import base
 from base import ejecutar, fila, filas, kv_get, kv_set
@@ -79,11 +81,40 @@ def evaluar(f):
     ia_ = f.get("ia") or {}
     if ia_.get("alcanzable") is False and (c.get("en_cola", 0) or c.get("corriendo", 0)):
         p.append(problema("ia_caida", "alta", "Hay tareas esperando pero el servidor de IA no responde."))
+    elif ia_.get("modelo_disponible") is False:
+        p.append(problema("ia_error", "alta",
+                          f"El modelo configurado («{ia_.get('modelo') or '?'}») no está disponible en el servidor de IA."))
+    elif ia_.get("ultimo_error") and (c.get("en_cola", 0) or c.get("fallidos_24h", 0)):
+        msg = str((ia_["ultimo_error"] or {}).get("mensaje") or "")[:160]
+        p.append(problema("ia_error", "alta", f"El servidor de IA está fallando: {msg}"))
     disco = f.get("disco_libre_gb")
     if disco is not None and disco < DISCO_MIN_GB:
         p.append(problema("disco", "alta", f"Quedan solo {disco} GB libres en el disco."))
+    if f.get("codigo_pendiente"):
+        c_rev = f["codigo_pendiente"]
+        p.append(problema("codigo_pendiente", "baja",
+                          f"Hay cambios nuevos en disco ({c_rev.get('commit', '')}) posteriores al arranque: "
+                          "conviene reiniciar el servicio cuando baje la cola."))
     orden = {"alta": 0, "media": 1, "baja": 2}
     return sorted(p, key=lambda x: orden[x["gravedad"]])
+
+
+def codigo_pendiente_reinicio(inicio_servicio, raiz=None):
+    """Detecta si el último commit en disco es posterior al arranque actual del proceso."""
+    if not inicio_servicio:
+        return None
+    carpeta = Path(raiz) if raiz else base.RAIZ
+    if not (carpeta / ".git").exists():
+        return None
+    try:
+        out = subprocess.check_output(["git", "-C", str(carpeta), "log", "-1", "--format=%h|%ct"],
+                                      stderr=subprocess.DEVNULL, text=True, timeout=0.6).strip()
+        h, _, ts = out.partition("|")
+        if ts.isdigit() and int(ts) > float(inicio_servicio) + 5:
+            return {"commit": h, "fecha": int(ts)}
+    except Exception:
+        return None
+    return None
 
 
 # ------------------------------------------------------------------ cola: resumen
@@ -169,6 +200,12 @@ def al_arrancar():
     return len(_antes)
 
 
+def previas():
+    """Copia de lo que estaba pendiente cuando se detuvo el proceso anterior (vacía después de `conciliar`)."""
+    with _candado:
+        return list(_antes)
+
+
 def conciliar(trabajos):
     """Después de `reanudar()`: compara lo que había con lo que ahora está en la cola. `trabajos`: lista de
     {tipo, usuario, etiqueta, estado}. Lo que falta se anota como perdido (con su tipo, para decir si alguien lo
@@ -196,6 +233,13 @@ def perdidos_visibles(usuario=None):
     """Las tareas perdidas del último reinicio; si se da `usuario`, solo las de esa persona."""
     v = kv_get("cola_perdidos", []) or []
     return [x for x in v if usuario is None or x["usuario"] == usuario]
+
+
+def limpiar_perdidos():
+    """Marca como vistas las tareas perdidas del último reinicio para despejar el aviso."""
+    prev = kv_get("cola_perdidos", []) or []
+    kv_set("cola_perdidos", [])
+    return len(prev)
 
 
 # ------------------------------------------------------------------ línea base de uso

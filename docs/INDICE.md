@@ -106,7 +106,7 @@ Hacen falta al menos 10 preguntas en tus lecciones para abrir un reto; si no, la
 
 - **☀️ Hoy**, arriba: el Índice, su ±, el nivel, cuánto falta para el siguiente, una línea con su evolución, el récord,
   «vs. tú hace 30 días» y el botón ⚡ Reto. La racha ya no se muestra en Hoy (sigue en 📈 Cómo aprendes).
-- **⚡ Reto** en el menú principal.
+- **⚡ Reto** en Hoy y en la sección Aprender.
 - **🧠 Tu Índice** (`#/indice`): detalle, evolución, Índice por área, cómo se calcula y tu banco de preguntas por nivel.
 
 ## Privacidad y perfiles

@@ -3,6 +3,82 @@
 Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) · versiones [SemVer](https://semver.org/lang/es/).
 El número de la versión actual está en [`VERSION`](VERSION) (ver [docs/VERSIONES.md](docs/VERSIONES.md)).
 
+## [Sin publicar]
+
+## [1.7.0] - 2026-12-28
+
+### Cambiado
+- **Nueva interfaz (`web/`):** cinco secciones (Hoy, Aprender, Noticias, Progreso y Más; `web/nav.js`) en lugar de los menús de iconos, con todas
+  las vistas dentro. Hoy se reescribió (`web/hoy.js`): la sesión en una lista y, al lado (debajo en el celular), «Tu camino a la frontera»: lo lleno es lo
+  que dominas y la viveza del color, los días con estudio de las últimas dos semanas (`dias14` en `/api/mapa`). Letras propias incluidas.
+- **Paleta de partida «Frontera».** La paleta, el modo y el acento que cada persona eligió se conservan.
+
+### Añadido
+- **HTTPS en casa sin Tailscale (`app/certificado.py`, `instalar.py`):** si se acepta, el instalador crea un certificado propio en `datos/tls/` y
+  muestra la orden del cortafuegos sin ejecutarla. Con Enter o `--auto` queda apagado. El servidor lo renueva con la misma clave y ese puerto solo
+  atiende la red privada. No necesita `openssl`. Prueba: `pruebas/unidad_certificado.py`.
+- **Siete paletas más** (Lavanda, Cerezo, Tropical, Cítrica, Arcade, Medianoche y Grafito; con Frontera, 14 en total) y selector con muestras.
+- **Accesibilidad:** contraste AA en todas las paletas (corregidos los acentos claros de Atardecer, Bosque, Océano y Clásica), controles de 44 px,
+  navegación con teclado y menos animaciones si el sistema lo pide. Guía de primer uso en tres pasos.
+  Prueba: `pruebas/unidad_apariencia.py`.
+- **🗣️ Voces de una noticia (`app/voces.py`, `web/voces.js`):** quién habla y su relación con el tema (solo con citas que el programa encuentra en la
+  fuente), espectro de lo establecido a lo opinable y opinión pública con conteos y citas enlazadas. Va aparte de la verificación: no cambia el
+  respaldo de las afirmaciones. Conectores opcionales y apagados: Hacker News, Bluesky, Mastodon y X. Prueba: `pruebas/unidad_voces.py`.
+- **📱 Vincular celular (`app/vincular.py`, `web/vincular.js`, Ajustes → Sistema):** código de un solo uso (10 min) con QR y enlace
+  `academia://vincular`, token propio por dispositivo del que solo se guarda el hash, y lista para revocar. Solo se genera desde el PC que corre
+  la Academia, solo se canjea por HTTPS y un celular vinculado nunca administra. HTTPS propio opcional para la red de casa (`puerto_tls`, apagado
+  por defecto). Incluye qrcode-generator 2.0.4 (MIT) en `web/vendor/`. Prueba: `pruebas/unidad_vincular.py`. Ver `docs/DISPOSITIVOS.md`.
+- **Dos colas de IA configurables (`app/ia.py`):** opcionalmente, una cola prefiere las tareas rápidas y otra las largas. En Ajustes → Sistema se elige cuántas tareas hace cada una a la vez, hasta cuántos minutos cuenta como rápida y si se ayudan entre sí. Apagado por defecto. El máximo de tareas a la vez sube de 4 a 8.
+- **«📥 Reencolar todas las rutas» en la vista ⏳ Cola** (`POST /api/ruta/reencolar_todas`): vuelve a encolar las lecciones que faltan de todas las rutas y metas activas, o solo de las que ya se estaban preparando; antes muestra cuántas son y cuánto tardarían.
+- **Las lecciones encoladas sobreviven al reinicio aunque la persona lleve más de 48 h sin entrar** (`app/servidor.py`, `app/salud.py`): antes se perdían en silencio.
+- **Control de calidad configurable y regeneración de ejercicios (`app/calidad.py`, `app/config.py`, `app/servidor.py`, `web/app.js`):**
+  - Nuevo motor `calidad.py` con tres niveles independientes (`qa_reglas` activa por defecto sin IA; `qa_local` y `qa_externo` apagados por defecto con `qa_externo_cmd`: `claude`/`agy`), tabla `calidad_hallazgo` aislada por usuario y CLI `python3 app/calidad.py --revisar-todo [<usuario>]`.
+  - Reglas sin IA para detectar pista de longitud (`pista > PISTA_MAX`), fuentes vacías, fugas de prompt reales, esquema de quiz roto e igualdades numéricas erróneas (tolerando notación LaTeX `\,`, `{,}`, espacios finos `\u202f` y porcentajes).
+  - Nueva ruta `GET /api/calidad`, banner de hallazgos en la vista de cada lección (`#calidadLeccion`), botón **«🧩 Regenerar solo quiz y tarjetas»** (`POST /api/leccion/ejercicios`) y controles QA en Ajustes → Avanzado.
+  - Pruebas en `pruebas/unidad_calidad.py` (20 casos) y `pruebas/unidad_actividades.py` (8 casos).
+- **Acciones (`app/acciones.py`, `app/servidor.py`, `web/acciones.js`):**
+  - Actualización de precios **sin bloqueo (*stale-while-revalidate*)**: `GET /api/acciones` responde de inmediato con lo guardado en SQLite y, si hay símbolos vencidos (incluidos los pares de divisas para la cartera), actualiza en segundo plano sin duplicar descargas en vuelo (*singleflight*).
+  - Botón **«🔄 Actualizar precios»** real (`POST/GET /api/acciones/refrescar`) con barra de progreso en vivo, enfriamiento anti-ráfagas (`20 s`), pausa automática de refrescos cuando la pestaña está oculta y lectura de frescura/estado del mercado (🟢 abierto / 🌙 cerrado + hora del dato) en lista y detalle.
+  - Cliente HTTP reutilizable para Yahoo Finance (`http.client` con *keep-alive* + `gzip` + reintentos con *backoff* ante `HTTP 429`/errores) y vigencia inteligente según el horario de cierre de cada bolsa (`currentTradingPeriod` + zona horaria: 5 min abierta, 1 h tras el cierre, 4 h en fin de semana).
+  - Consultas por lotes de hasta 80 símbolos vía `/v7/finance/quote` (cookie + *crumb* cacheados y respaldo automático a `/v8/finance/chart`) más precios y variaciones de **pre-mercado y post-mercado** (`🌅 pre`, `🟢 abierto`, `🌆 post`, `🌙 cerrado`) en lista y detalle.
+  - **Clasificación y agrupación manual o con IA** (`POST /api/acciones/clasificar`, `POST /api/acciones/clasificar_ia`): edición por persona de tema, sector, tipo de energía y ubicación (lista principal o grupo plegable), unificación automática de sectores en español (`Utilities` → `Servicios públicos`, `Industrials`/`Productos industriales` → `Industria`, `Energy` → `Energía`, respaldo para `9508.T`), y conversión correcta de peniques `GBp` en `cartera()`.
+  - **Familia `💻 Tecnología y microchips` (`app/familia_tecnologia.py`)**: 84 empresas y ETFs verificados contra Yahoo Finance (diseño de chips, memoria, fundiciones y equipos de litografía, software EDA, nube/IA, ciberseguridad y fondos temáticos), con botón «💻 Agregar tecnología y microchips», soporte de sufijos `.AS` (Países Bajos) y `.TW` (Taiwán), y ampliación de `MAX_TOTAL` a 800.
+- **Acciones (`app/acciones.py`, `app/servidor.py`, `web/acciones.js`, `web/estilo.css`):**
+  - Botón **«📰 Descargar todas las noticias»** (`POST/GET /api/acciones/noticias`) que actualiza en segundo plano (sin IA) las noticias directas e indirectas de todas las acciones bajo vigilancia principal con barra de progreso en vivo.
+  - Estrella **⭐/☆** editable en cada fila de la lista y en el detalle de la acción (`POST /api/acciones/estrella`, columna `estrella` en `accion_vigilada`; si no se ha tocado hereda el núcleo de la familia).
+  - Marcado de **disponibilidad en Colombia con brokers locales** (`disponibilidad_colombia`): chips en la lista (`🇨🇴 BVC`, `🇨🇴 MGC · <NEMOCO>`, `🇨🇴 EE. UU.`), nueva agrupación por disponibilidad en Colombia y tarjeta dedicada en el reporte de la acción con nemotécnico local, moneda (`COP`/`USD`) y lista de brokers/apps (`trii`, `e-trading Bancolombia`, `Corredores Davivienda`, `Credicorp Capital`, `Casa de Bolsa`, `BTG Pactual`, `tyba`).
+  - Filtro local en vivo sobre la lista vigilada (`#acFiltroTxt` + chips de alertas, pronóstico, estrella y BVC/MGC), cambio de rango en el gráfico sin recargar la vista, SMA 50 en velas, moneda y ganancia individual en posición, y `brier_base` + desglose por horizonte en `calibracion()`.
+
+### Seguridad
+- **Perfiles independientes (`app/servidor.py`, `app/lecciones.py`):** `GET /api/config` solo da la configuración completa a quien
+  administra (antes cualquier perfil recibía las cuentas permitidas, las direcciones internas y la clave de acceso, que ahora no sale
+  por la API para nadie); `/api/yo` ya no lista las demás cuentas por Tailscale; la cola no muestra qué área o noticia pidió otra
+  persona; y crear un área con el mismo nombre que la de otra persona ya no la reemplaza. Prueba: `pruebas/unidad_perfiles.py`
+  recorre todas las rutas de la API como una persona sobre los datos de otra.
+
+### Corregido
+- **Rechazos que no llegaban (`app/servidor.py`):** si se rechazaba una petición sin leer su cuerpo, la conexión se cortaba y se perdía la respuesta;
+  un celular revocado veía un fallo de red en vez del 401.
+- **Cola de IA (`app/ia.py`):** una tarea que esperaba más de una hora a que otra app soltara la IA se borraba; lo reintentado no volvía al
+  diario de la cola; una tarea podía correr dos veces; la consulta al servidor de IA bloqueaba toda la cola; errores 500 al azar al
+  recorrerla. Prueba: `pruebas/unidad_cola.py`.
+- **Base de datos (`app/base.py`, `app/eventos.py`):** una escritura fallida dejaba la transacción abierta y la base bloqueada para los demás hilos.
+- **Práctica con código (`app/ejecucion.py`):** los programas detenidos a la fuerza ya no dejan unidades `run-*.scope` fallidas en systemd.
+- **Control de calidad sin IA:** se aplica también al abrir, rehacer, actualizar o profundizar una lección y al módulo a máxima profundidad.
+- **Peticiones mal formadas:** un cuerpo que no es un objeto JSON responde 400 en vez de 500, y un `Content-Length` negativo ya no cuelga `/acceso`.
+- **Fallos de IA, nube de reserva, lecciones sin ejercicios y verificación (`app/ia.py`, `app/nube.py`, `app/lecciones.py`, `app/salud.py`, `app/servidor.py`, `app/verificacion.py`, `web/app.js`):**
+  - `ia.py` detecta chunks SSE con `finish_reason: "error"` / `failed: true` o respuestas vacías y lanza `RuntimeError` con el error real en lugar de disfrazarlo como `ValueError: la IA no devolvió un JSON válido`; añade `ia.modelo_disponible()` y rastreo de `ultimo_error`/`ultimo_ok`, que `salud.py` y `foto_salud()` reportan de inmediato si falta el modelo en `llama-swap`.
+  - `nube.configurada()` verifica todos los proveedores configurados en `candidatos()` (no solo el principal) para permitir usar el proveedor de reserva.
+  - `lecciones.generar_leccion()` con `maxima=True` completa `ejercicios` si una lección `v3` (`completa=1`) quedó con `ejercicios IS NULL`, en lugar de devolver `ya=True` dejando la tarea en bucle; `_leccion_a_fondo()` pasa `"\n\n".join(textos)` completo (no solo el cierre) al generar quiz y tarjetas, y `_pregunta_valida()` en `_sanear_ejercicios()` exige 4 opciones no vacías ni duplicadas con índice entero válido.
+  - `opciones_sesgadas()` alinea su umbral al `±15 %` de `REGLA_OPCIONES`; `verificacion.verificar_leccion()` extrae texto equilibrado de todas las secciones (`Matices`, `Más a fondo`, `Horizonte`, hasta 15 800 caracteres) con `_recortar_equilibrado()`.
+  - `r_visto()` tolera `ejercicios = "null"` sin `AttributeError`; `#quizEspera` y la verificación en `web/app.js` permiten reintentar sin quedar bloqueados.
+- **Acciones (`app/acciones.py`, `app/servidor.py`):**
+  - `ESQUEMA_PRONOSTICO` acepta `0..100` en `p_sube` y `probabilidad` de escenarios (el código ya los acota después), evitando fallos cuando la IA emite `0`.
+  - `_clasificar_tanda` reduce lotes de 30 a 12 noticias (con respaldo a 6 si falla el JSON) para evitar truncamiento de `max_tokens=4000`.
+  - `acciones_diarias` con `acciones_pronostico_diario: False` ahora sí llama a `actualizar_noticias()` para mantener vivas noticias y alertas.
+  - `cotizar()` descarga `range=5d` cuando la serie de 2 años tiene menos de 24 h (conservando dividendos), `evaluar()` cierra por fecha calendario, `margen_ia()` agrupa por semanas para evitar ventanas diarias solapadas, `cartera()` calcula el riesgo sobre días comunes o covarianza por pares con festivos distintos, y `noticias_fuertes()` limita a 2 alertas distintas por símbolo en 24 h.
+- **Retomar lecciones sin partes escritas (`app/lecciones.py`, `app/ciencia.py`):** al reanudar una lección que quedó en `completa=0` después de planearse pero antes de terminar la Parte 1, `fuentes` no conservaba `resumen` ni el tipo real de cada paper y `ciencia.bloque_prompt` lanzaba `KeyError: 'resumen'` en bucle. Ahora `_hidratar_papers` recupera `resumen` y `tipo` desde el caché de OpenAlex antes de la Parte 1 y `bloque_prompt` usa lectura defensiva con `.get()`. Pruebas de regresión en `pruebas/unidad_retomar.py`.
+
 ## [1.6.0] - 2026-11-22
 
 ### Añadido

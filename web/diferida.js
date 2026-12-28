@@ -17,11 +17,11 @@ async function montarDominio(tid, caja) {
       ${e.evidencia.length ? `<p class="peq" style="margin:.4rem 0 0"><b>Evidencia:</b> ${e.evidencia.map(esc).join(" · ")}</p>` : `<p class="peq suave" style="margin:.4rem 0 0">Aún sin evidencia: empieza leyendo la lección.</p>`}
       ${e.falta.length ? `<p class="peq" style="margin:.2rem 0 0"><b>Para subir:</b> ${esc(e.falta[0])}.</p>` : `<p class="peq" style="margin:.2rem 0 0">🏆 Evidencia completa.</p>`}
       <p class="suave peq" style="margin:.3rem 0 0">Leer o abrir una lección es <i>exposición</i>, no dominio. Este estado solo mide: no cambia tu nota, tus repasos ni lo que te toca hoy.</p>
-      ${d.calendario.length ? `<h3>🧬 Pruebas diferidas</h3><p class="suave peq">Preguntas de aplicación en un caso nuevo, distintas del quiz, a los 3, 14 y 45 días de dominar el tema: miden lo que <b>queda</b>.</p>
+      ${d.calendario.length ? `<h3>Pruebas diferidas</h3><p class="suave peq">Preguntas de aplicación en un caso nuevo, distintas del quiz, a los 3, 14 y 45 días de dominar el tema: miden lo que <b>queda</b>.</p>
         <ul class="temas">${d.calendario.map((c) => `<li style="cursor:default"><span style="flex:1"><b>A los ${DOM_ETAPAS[c.etapa]}</b> <span class="suave peq">· desde el ${fecha(c.desde)}</span></span>
           ${c.hecha ? `<span class="etq ${c.aprobada ? "bien" : "mal"}">${c.aprobada ? "✅ aprobada" : "❌ no aprobada"} · ${Math.round(c.puntaje * 100)} %</span>` : c.disponible ? `<span class="etq medio">disponible</span>` : `<span class="etq">aún no toca</span>`}</li>`).join("")}</ul>
         <div class="fila">${d.lista ? `<button class="btn pri" id="dfHacer">▶ Hacer la prueba de ${DOM_ETAPAS[d.lista.etapa]}</button>`
-          : sig && sig.disponible ? `<button class="btn pri" id="dfPrep">🧬 Preparar la prueba de ${DOM_ETAPAS[sig.etapa]}</button>` : ""}<span id="dfEstado" class="suave peq"></span></div>`
+          : sig && sig.disponible ? `<button class="btn pri" id="dfPrep">Preparar la prueba de ${DOM_ETAPAS[sig.etapa]}</button>` : ""}<span id="dfEstado" class="suave peq"></span></div>`
         : `<p class="suave peq" style="margin-top:.5rem">Cuando el tema cuente como dominado, aquí se programan sus pruebas diferidas.</p>`}
       <div id="dfPrueba"></div></div>`;
     if ($("#dfHacer")) $("#dfHacer").onclick = () => hacer(d.lista.id);

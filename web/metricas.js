@@ -29,9 +29,9 @@ function mtTarjeta(m) {
       <p class="peq" style="margin:.2rem 0"><b>Qué decide:</b> ${esc(m.decide)}</p>
       <p class="peq" style="margin:.2rem 0"><b>Confianza:</b> ${esc(m.confianza)} (mínimo para decidir: ${m.n_min} de muestra).</p>
       <div class="fila" style="gap:.4rem;flex-wrap:wrap;margin-top:.4rem">
-        ${aj ? `<button class="btn peq" data-aj="ok">↩️ Quitar mi ajuste</button>` : `<button class="btn peq" data-aj="mal">⚠️ Esto está mal</button>
-          <button class="btn peq" data-aj="ignorar">🙈 Ignorar</button>`}
-        <button class="btn peq" data-tend="1">📈 Tendencia</button></div>
+        ${aj ? `<button class="btn peq" data-aj="ok">Quitar mi ajuste</button>` : `<button class="btn peq" data-aj="mal">Esto está mal</button>
+          <button class="btn peq" data-aj="ignorar">Ignorar</button>`}
+        <button class="btn peq" data-tend="1">Tendencia</button></div>
       <div class="mt-tend"></div></details></li>`;
 }
 
@@ -42,8 +42,8 @@ VISTAS.metricas = async () => {
     const por = {};
     d.metricas.forEach((m) => (por[m.familia] = por[m.familia] || []).push(m));
     const ev = d.eventos;
-    vista.innerHTML = `<div class="fila"><button class="btn peq pri" onclick="ir('tablero')">📊 Ver el tablero (metas, fechas y tendencias)</button></div>
-      <h1>🔬 Qué sabe el sistema de ti</h1>
+    vista.innerHTML = `<div class="fila"><button class="btn peq pri" onclick="ir('tablero')">Ver el tablero (metas, fechas y tendencias)</button></div>
+      <h1>Qué sabe el sistema de ti</h1>
       <p class="suave peq">Todo lo que la Academia deduce de cómo estudias, y de dónde sale. <b>Directa</b> = la diste tú (una nota, un puntaje). <b>Indirecta</b> = se
         deduce de tu comportamiento (tiempo, lectura, a dónde vas). Si algo está mal, márcalo: el sistema deja de usarlo para decidir. Solo tú ves esto.</p>
       <div class="stats">
@@ -96,7 +96,7 @@ function estadosHtml(e) {
   return `${e.por_nivel.map((x) => `<div class="graf-h"${tip(`${x.temas} temas en el estado ${x.nivel} (${x.etiqueta})`)}><span class="n">${x.nivel} · ${esc(x.etiqueta)}</span>
       <div class="pista"><i style="width:${Math.max(x.temas ? 2 : 0, x.temas / max * 100)}%"></i></div><b>${x.temas}</b></div>`).join("")}
     <p class="suave peq">Leer es <i>exposición</i> (1), no dominio. 2 recuerda · 3 comprende · 4 aplica · 5 domina (con las tres pruebas diferidas aprobadas a los 3, 14 y 45 días). Solo mide: no cambia lo que te toca hoy.</p>
-    ${e.pendientes.length ? `<h3>🧬 Pruebas diferidas que ya tocan</h3><ul class="temas">${e.pendientes.slice(0, 8).map((p) => `<li data-ir-tema="${esc(p.tema)}" tabindex="0"><span style="flex:1"><b>${esc(p.titulo)}</b><br><span class="suave peq">prueba de los ${p.dias} días${p.vencida_hace_dias ? ` · pasaron ${p.vencida_hace_dias} día(s) desde que tocaba` : ""}</span></span><span class="etq medio">disponible</span></li>`).join("")}</ul>` : ""}`;
+    ${e.pendientes.length ? `<h3>Pruebas diferidas que ya tocan</h3><ul class="temas">${e.pendientes.slice(0, 8).map((p) => `<li data-ir-tema="${esc(p.tema)}" tabindex="0"><span style="flex:1"><b>${esc(p.titulo)}</b><br><span class="suave peq">prueba de los ${p.dias} días${p.vencida_hace_dias ? ` · pasaron ${p.vencida_hace_dias} día(s) desde que tocaba` : ""}</span></span><span class="etq medio">disponible</span></li>`).join("")}</ul>` : ""}`;
 }
 function metaHtml(m) {
   const fecha = (iso) => iso ? new Date(iso + "T12:00:00").toLocaleDateString(LOC, { month: "long", year: "numeric" }) : null;
@@ -104,7 +104,7 @@ function metaHtml(m) {
   const lejos = anios(m.fecha) != null && anios(m.fecha) > 5;
   const rango = m.fecha && m.pronto !== m.tarde ? ` (entre ${fecha(m.pronto)} y ${fecha(m.tarde)})` : "";
   const conf = { baja: ["Poca confianza", "mal"], media: ["Confianza media", "medio"], alta: ["Buena confianza", "bien"] }[m.confianza];
-  return `<div class="tarjeta"><div class="fila entre"><b>🎯 ${esc(m.titulo)}</b><span class="etq ${conf[1]}">${conf[0]}</span></div>
+  return `<div class="tarjeta"><div class="fila entre"><b>${esc(m.titulo)}</b><span class="etq ${conf[1]}">${conf[0]}</span></div>
     <div class="barra-prog" style="margin:.4rem 0"><i style="width:${Math.max(1, m.progreso * 100)}%"></i></div>
     <div class="peq"><b>${Math.round(m.progreso * 100)} %</b> · ${m.temas_hechos} de ${m.temas_total} temas dominados · faltan <b>${m.faltan}</b></div>
     <p class="peq" style="margin:.4rem 0 0">${m.fecha ? (lejos ? `A tu ritmo actual tardaría <b>más de 5 años</b> (${esc(fecha(m.fecha))}${esc(rango)}).` : `A tu ritmo actual la completarías hacia <b>${esc(fecha(m.fecha))}</b>${esc(rango)}.`) : "Sin temas dominados estudiando en las últimas semanas: no hay ritmo con el que proyectar una fecha."}</p>
@@ -114,19 +114,19 @@ function metaHtml(m) {
 VISTAS.tablero = async () => {
   const t = await api("tablero");
   const sem = t.series.semanas, fsem = (x) => new Date(x.desde + "T12:00:00").toLocaleDateString(LOC, { day: "numeric", month: "short" });
-  vista.innerHTML = `<div class="fila entre no-imprimir"><button class="btn fantasma peq" onclick="ir('metricas')">← 🔬 Todas las métricas</button><button class="btn peq" onclick="window.print()">🖨️ Imprimir / PDF</button></div>
-    <h1>📊 Tablero</h1>
+  vista.innerHTML = `<div class="fila entre no-imprimir"><button class="btn fantasma peq" onclick="ir('metricas')">← 🔬 Todas las métricas</button><button class="btn peq" onclick="window.print()">Imprimir / PDF</button></div>
+    <h1>Tablero</h1>
     <p class="suave peq">Lo importante de un vistazo: hacia dónde vas en cada meta y a qué ritmo, lo que realmente dominas frente a lo que solo exploraste, y cómo se mueven tu tiempo y tu memoria. Todo sale de tus datos; las fechas son <b>estimaciones a tu ritmo actual</b>, no promesas.</p>
     <div class="stats">
       <div class="stat"><b>${t.analitica.minutos_30}</b><span>minutos (30 d)</span></div><div class="stat"><b>${t.analitica.dias_activos_14}/14</b><span>días activos</span></div>
       <div class="stat"><b>${pct(t.resultados.repaso)}</b><span>retención en repasos</span></div><div class="stat"><b>${t.pendientes}</b><span>repasos atrasados</span></div></div>
-    <h2>🎯 Tus metas y cuándo llegarías</h2>
+    <h2>Tus metas y cuándo llegarías</h2>
     ${t.metas.length ? t.metas.map(metaHtml).join("") : `<div class="tarjeta"><p class="suave">Aún no tienes metas activas. Crea una en 🎯 Objetivos y aquí verás su avance y la fecha estimada.</p></div>`}
-    <h2>🧬 Estados de dominio (0 a 5)</h2>
+    <h2>Estados de dominio (0 a 5)</h2>
     <div class="tarjeta">${estadosHtml(t.estados)}</div>
-    <h2>📈 Dominado frente a explorado</h2><div class="tarjeta">${lineasDominio(t.dominio_tiempo)}</div>
-    <h2>⏱️ Tiempo, memoria y constancia</h2>${reporteGraficos(t.series)}
-    <h2>🧠 Cuánto recuerdas según la edad del aprendizaje</h2>
+    <h2>Dominado frente a explorado</h2><div class="tarjeta">${lineasDominio(t.dominio_tiempo)}</div>
+    <h2>Tiempo, memoria y constancia</h2>${reporteGraficos(t.series)}
+    <h2>Cuánto recuerdas según la edad del aprendizaje</h2>
     <div class="tarjeta">${t.curva_edad.length ? barrasV(t.curva_edad, { alto: 120, max: 1, etiqueta: (x) => x.edad, valor: (x) => x.retencion, tipTxt: (x) => `Aprendido hace ${x.edad}: ${pct(x.retencion)} recordado (${x.n} repasos)` })
       + `<p class="suave peq">Cada barra es la parte de los repasos que acertaste según hace cuánto aprendiste el tema. Si baja con la edad, el olvido te gana y toca repasar antes.</p>` : `<p class="suave">Aún no hay suficientes repasos.</p>`}</div>
     ${reporteCalibracion(t.calibracion)}`;

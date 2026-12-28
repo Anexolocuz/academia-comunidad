@@ -5,9 +5,24 @@
 > Empieza por **⚙️ Ajustes**: escribe quién eres y qué quieres lograr, y sube la prioridad (0-3) de las áreas
 > que quieras estudiar (en una instalación nueva todas empiezan en 0). O crea tus propias áreas y metas en **🎯**.
 
-## Qué hay en cada pestaña
+## Las cinco secciones
 
-| Pestaña | Para qué |
+En el PC están a la izquierda; en el celular, abajo (al tocar una se abre la lista de sus vistas).
+
+| Sección | Qué tiene |
+|---|---|
+| **Hoy** | tu sesión del día, el siguiente paso y «Tu camino a la frontera» |
+| **Aprender** | Ruta, Repasar, Reto, Metas (objetivos), Cuaderno, Tutor, Tareas y Pruebas de nivel |
+| **Noticias** | Noticias, Acciones y Verificar |
+| **Progreso** | Tablero, Índice, Cómo aprendes, Horizonte, Chequeo semanal, Qué sabe el sistema y Reporte |
+| **Más** | Ajustes, Avisos y conexiones, Cola de la IA y Salud del sistema |
+
+**«Tu camino a la frontera»** muestra tus áreas en Hoy. Lo lleno de la barra es lo que dominas y no baja por dejar de estudiar; el color es más
+vivo cuantos más días estudiaste esa área en las últimas dos semanas, con los colores de tu paleta. Al lado dice los días en texto.
+
+## Qué hay en cada vista
+
+| Vista | Para qué |
 |---|---|
 | ☀️ **Hoy** | Arriba, tu 🧠 Índice y el botón ⚡ Reto. Luego tu sesión del día: repasos pendientes, 3 lecciones elegidas intercalando áreas, objetivos, bloque de concentración (25/50 min) y lo más importante de las noticias. |
 | ⚡ **Reto** | 10 preguntas de tus lecciones con 60 s cada una (~5 min) que mueven tu **🧠 Índice**: un número tipo CI medido contra los niveles del currículo, no una racha. Lo fallado vuelve como tarjeta y enlaza su lección. Ver [INDICE.md](INDICE.md). |
@@ -15,7 +30,7 @@
 | 📖 **Lección** | **A fondo, por partes** (versión 2, desde 2026-10-08). La IA local busca fuentes web (SearXNG, prioriza universidades y organismos oficiales) y **documentos científicos reales** (OpenAlex: artículos, revisiones y preprints con autores, año, citas y DOI); primero **planea el tema en 4-6 partes** con sus ideas concretas y luego escribe cada parte por separado con sus propias fuentes: intuición → desarrollo riguroso con derivaciones → 2+ ejemplos resueltos → matices y casos límite → autoevaluación. Cierra con «cómo encaja todo», un **caso integrador**, **«lo que dice la investigación»**, conexiones, horizonte, 5 ejercicios graduados y fuentes. Quiz de 8 preguntas y 10-16 tarjetas que cubren todas las partes. Puedes leer desde que termina la parte 1; las demás aparecen solas. Las lecciones viejas (cortas) muestran «🔬 Reescribirla a fondo» y se reescriben solas, 3 por día; la versión anterior queda guardada («📜 Ver la versión anterior»). Luego: quiz (80 % = dominado), **técnica Feynman** corregida por la IA, o explicarlo a mano en el cuaderno. En idiomas: tablas con 🔊 para escuchar la pronunciación. |
 | 🧭 **Lectura a tu medida** | Arriba de cada lección: **🗺️ Vista previa** (10-15 min: lo esencial de cada parte, un ejemplo mínimo, el error más común y 3 preguntas; la IA la condensa de la lección completa en ~2 min; es el mapa antes de estudiar a fondo y el repaso después, no un reemplazo), **📗 Esencial** (lo central abierto; «más a fondo», matices, los ejemplos resueltos extra, investigación y horizonte quedan plegados) o **📚 Completo**, más **👣 Paso a paso** (una parte a la vez). Muestra cuánto tardas a tu velocidad. En «Automático» (Ajustes → Básico) se lee la lección completa, y paso a paso si no terminas las lecciones largas. Al final de cada parte: **✅ Lo entendí · 🤔 Más o menos · ❌ No lo entendí**; si no, **🔄 Explícamelo de otra forma** (🪶 más simple, 🔧 con un ejemplo, 🗺️ en un esquema; puedes escribir tu duda) y la lección vuelve a tu plan hasta que la superes en el quiz. |
 | ⚡ **Diagnóstico** | Antes de leer una lección nueva, la mitad de su quiz (~1 min). Si aciertas todo, otra mitad para confirmar: con 80 % el tema queda dominado sin leer (con sus tarjetas al repaso). Si fallas, la parte que explica cada pregunta fallada se marca 📌. Responder antes de leer también mejora lo que recuerdas después (efecto *pretest*). Se apaga en Ajustes → Básico. |
-| 🔭 **Horizonte** | Botón 🔭 arriba o tarjeta en «Hoy». Cuántas horas te faltan para cada nivel profesional por área (temas que faltan × tus minutos reales por tema) y en cuánto tiempo llegas: repartido (tu prioridad y meta diaria), enfocado (solo las áreas elegidas) y a tu ritmo real (los minutos que de verdad estudias). **🎯 Enfocarte**: las áreas que marques quedan en prioridad 3 y las demás en mantenimiento (0: sin temas nuevos, sus tarjetas se siguen repasando) o de fondo (1). |
+| 🔭 **Horizonte** | En Progreso → Horizonte o en la tarjeta de «Hoy». Cuántas horas te faltan para cada nivel profesional por área (temas que faltan × tus minutos reales por tema) y en cuánto tiempo llegas: repartido (tu prioridad y meta diaria), enfocado (solo las áreas elegidas) y a tu ritmo real (los minutos que de verdad estudias). **🎯 Enfocarte**: las áreas que marques quedan en prioridad 3 y las demás en mantenimiento (0: sin temas nuevos, sus tarjetas se siguen repasando) o de fondo (1). |
 | 🎯 **Ubícame** | En cada área de la Ruta: pruebas de nivel en búsqueda binaria. Empieza por un módulo del medio; si lo superas, sus requisitos de esa área quedan como sabidos y sube; si no, baja. 3-4 pruebas en vez de una por módulo. |
 | 📥 **Lo que estudiaste fuera** | Arriba de la Ruta: pega tus cursos, certificados o materias (Coursera, Platzi, DataCamp, universidad, trabajo). La IA los relaciona con los módulos de tu ruta (★ = cuánto los cubre) y cada uno trae **⚡ Verificar**: una prueba de nivel. Nada se marca sin verificar. |
 | 📤 **Práctica** | En cada lección, sección 3️⃣: eliges el ejercicio (con su título y enunciado), entregas escrito, con **foto** (se reduce sola en el celular) o **a mano** en el cuaderno («📤 Guardar y entregar»). La IA corrige paso a paso (puntaje, veredicto, errores, corrección). Cada entrega queda como *Ejercicio N · versión V · fecha*; «Entregar nueva versión» y «Corregir de nuevo». |
@@ -24,7 +39,7 @@
 | 🔁 **Repasar** | Repetición espaciada **FSRS** (el algoritmo de Anki moderno): cada tarjeta vuelve justo antes de olvidarla. Áreas mezcladas. Teclas 1-4 y espacio en el PC. |
 | ✍️ **Cuaderno** | Para el **S Pen**: presión, pluma/resaltador/borrador, colores, deshacer, fondo de líneas o cuadrícula, página nueva automática. **«Solo lápiz»**: el lápiz escribe y el dedo desplaza (la palma no raya). **Botón lateral del S Pen = borrador.** Se guarda en el PC cada 30 s. **🧠 Evaluar**: la IA lee tu letra (modelo con visión), la transcribe con fórmulas, señala errores y propone tarjetas. |
 | 💬 **Tutor** | Chat con la IA (modo socrático: primero te guía). Si vienes de una lección, el tutor la conoce. 🌐 = busca en la web antes de responder. |
-| 🌍 **Noticias** | Por **regiones** con tu prioridad (🌍 Global + Latinoamérica, tu país…; Ajustes → Básico). ~65 fuentes verificadas (BBC, NYT, Nature, IEEE Spectrum, FT, The Economist, Fed, BCE, Banco de la República, ONU, OMS, MIT…). Vistas **Hoy / Semana / Mes / Año**, filtro por área, **Top** por importancia, **impacto por área** (qué noticia afecta más a cada una y cómo), **organizaciones y actores clave**, síntesis escrita por la IA y **lectura real en chino, coreano, japonés, ruso y alemán** con traducción y vocabulario. El análisis de cada noticia lee el **artículo completo** y trae contexto, por qué importa, conceptos para entenderla, cadena de consecuencias y preguntas para pensar. **🔎 A fondo** abre una página por noticia con: **«Cómo la cuenta cada fuente»** (la IA lee el artículo de cada medio —si hay menos de 3, busca la historia en otros— y ordena las afirmaciones de lo más común, 🟢 todas las fuentes, a lo menos común, 🔴 solo una; más diferencias de cifras, contradicciones y el enfoque/omisiones de cada medio) y **«Entenderla a fondo»** (antecedentes, conceptos, mecanismo causa-efecto, perspectivas, qué significa para tus áreas, qué vigilar, papers relacionados y tarjetas). Cada día se hace solo para las 3 más importantes (explicación) y 5 con varias fuentes (comparación). |
+| 🌍 **Noticias** | Por **regiones** con tu prioridad (🌍 Global + Latinoamérica, tu país…; Ajustes → Básico). ~65 fuentes verificadas (BBC, NYT, Nature, IEEE Spectrum, FT, The Economist, Fed, BCE, Banco de la República, ONU, OMS, MIT…). Vistas **Hoy / Semana / Mes / Año**, filtro por área, **Top** por importancia, **impacto por área** (qué noticia afecta más a cada una y cómo), **organizaciones y actores clave**, síntesis escrita por la IA y **lectura real en chino, coreano, japonés, ruso y alemán** con traducción y vocabulario. El análisis de cada noticia lee el **artículo completo** y trae contexto, por qué importa, conceptos para entenderla, cadena de consecuencias y preguntas para pensar. **🔎 A fondo** abre una página por noticia con: **«Cómo la cuenta cada fuente»** (la IA lee el artículo de cada medio —si hay menos de 3, busca la historia en otros— y ordena las afirmaciones de lo más común, 🟢 todas las fuentes, a lo menos común, 🔴 solo una; más diferencias de cifras, contradicciones y el enfoque/omisiones de cada medio) y **«Entenderla a fondo»** (antecedentes, conceptos, mecanismo causa-efecto, perspectivas, qué significa para tus áreas, qué vigilar, papers relacionados y tarjetas). Cada día se hace solo para las 3 más importantes (explicación) y 5 con varias fuentes (comparación). También **🗣️ Voces** (ver «Voces de una noticia»). |
 | 📚📰 **Lecturas y noticias recomendadas** | En cada ruta y al final de cada lección (2026-11-19). **Para leer**: lecturas del módulo, documentos y libros citados por *otras* lecciones ya verificadas del mismo módulo (no repite las fuentes de la lección abierta; las fuentes automáticas de la IA local no se recomiendan) y los recursos del área. **Noticias del último mes** del área que más la tocan (impacto ≥ 3 de 5), primero las que comparten palabras con el tema (⭐). Solo de tus áreas, como en 🌍 Noticias; sin IA, se calcula al abrir. |
 | 📚 **Área nueva** | En 🎯 → «📚 Área o carrera completa»: la IA arma el currículo de una disciplina entera (Fundamentos→Horizonte, enlazado con tus prerrequisitos) y queda en la Ruta y en Ajustes como cualquier área (id `p_…`, se puede quitar). Para metas concretas usa «🎯 Objetivo». |
 | 🎯 **Objetivos** | Escribes una meta («construir un brazo robótico de 6 ejes») y la IA arma la ruta completa con **todos los prerrequisitos**, de lo más básico al horizonte, más módulos propios para lo que el currículo no cubre y un proyecto final. Muestra qué está ✅ completo, en curso y ⬜ faltante, y el siguiente paso. |
@@ -33,8 +48,7 @@
 | 🧪 **Chequeo semanal** | Cada domingo (configurable) la IA prepara un examen con lo de la semana y lo más antiguo, más las tarjetas con más riesgo. Lo fallado deja de contar como dominado y vuelve al repaso; trae el informe semanal del coach. |
 | 🧭 **Sesión adaptativa** | Con esos datos, «Hoy» ajusta cuántos temas nuevos, pone primero lo olvidado (♻️ recuperar), recomienda hora y bloque, y avisa qué método te funciona; las lecciones, el tutor y el chequeo también lo reciben. El plan del día queda fijo; **➕ Otra sesión** / **📅 Adelantar un día** agregan más temas, y **⚡ Preparar ya** genera todas las lecciones. |
 | 📄 **Reporte** | Portada, **resumen ejecutivo con semáforos**, tendencias de 12 semanas (minutos, retención, calendario de actividad), calibración de tu seguridad, dominado frente a explorado, desarrollo, necesidades, recomendaciones, corto/largo plazo, cambios, qué datos se guardan y para qué; análisis escrito por la IA; **⬇️ ZIP con todos tus datos** (JSON + CSV + apuntes), reporte en .md e impresión a PDF. |
-| 💹 **Acciones** | Botón 💹 arriba (y tarjeta en «Hoy»). Tu lista de acciones, ETF, índices o cripto (búsqueda por nombre o símbolo; Bolsa de Colombia con `.CL`, p. ej. `ECOPETROL.CL`) con precio, cambio del día, mini-gráfico, alertas y último pronóstico. Ver la sección «💹 Acciones bajo vigilancia». |
-| ⋯ **Más** (celular) | En pantallas angostas la barra de arriba muestra ⏳ 🎯 💹 ⚙️; 🔎 Verificar, 🔭 Horizonte, 📈 Cómo aprendes, 🧪 Chequeo y 📝 Pruebas están en «⋯». En el PC se ven todos. |
+| 💹 **Acciones** | En Noticias → Acciones (y tarjeta en «Hoy»). Tu lista de acciones, ETF, índices o cripto (búsqueda por nombre o símbolo; Bolsa de Colombia con `.CL`, p. ej. `ECOPETROL.CL`) con precio, cambio del día, mini-gráfico, alertas y último pronóstico. Ver la sección «💹 Acciones bajo vigilancia». |
 | ⚙️ **Ajustes** | 🪄 Configuración automática (escanea tu PC con permiso, sí/no); 🟢 **Básico**: tu perfil (la IA lo lee para adaptar todo), prioridad 0-3 por área, lecciones y tarjetas nuevas por día, meta de minutos, apariencia y tus datos; 🛠️ **Avanzado**: IA, ritmo de trabajo, actualización diaria y versión. |
 
 Cada persona (cuenta de Tailscale o perfil) tiene su propio progreso y sus propias lecciones; las noticias son comunes.
@@ -98,7 +112,7 @@ con la **🗺️ vista previa** de 10 min como mapa antes de empezar y como repa
   de 12 semanas (minutos y retención por semana, calendario de actividad, con «ver como tabla»); y el análisis de la IA. Si el análisis
   tiene 7 días o más, o tus cifras cambiaron mucho desde que se escribió, el reporte lo avisa y ofrece «Rehacer» (no se rehace solo).
   **Imprimir / PDF** sale en hoja A4 con tema claro, secciones que no se parten y número de página.
-- **📊 Tablero** (icono 📊 arriba o el botón de 🔬): tus metas con avance, temas que faltan y **fecha estimada** a tu ritmo real —con un rango, su confianza y lo que necesitarías por semana para terminar en 12 meses—, dominado frente a explorado en 12 semanas, tendencias de tiempo y retención, y la curva de recuerdo por edad. Las fechas son estimaciones, no promesas; con poco ritmo dirá «más de 5 años» o «sin ritmo para proyectar».
+- **📊 Tablero** (en Progreso): tus metas con avance, temas que faltan y **fecha estimada** a tu ritmo real —con un rango, su confianza y lo que necesitarías por semana para terminar en 12 meses—, dominado frente a explorado en 12 semanas, tendencias de tiempo y retención, y la curva de recuerdo por edad. Las fechas son estimaciones, no promesas; con poco ritmo dirá «más de 5 años» o «sin ritmo para proyectar».
 - **💻 Práctica con código** (en los temas de Sistemas, Ciberseguridad, Tecnología, Mecatrónica y Matemáticas, si el administrador la activó): «➕ Nuevo ejercicio» le pide a la IA un ejercicio de Python sobre el tema; **antes de mostrártelo** se comprueba que su solución de referencia pase todos los casos y que la plantilla vacía falle (si no, se descarta). Escribes la función, «▶ Ejecutar» (o Ctrl+Enter) y tu código corre aislado contra los casos: ves los tres primeros con lo esperado y lo obtenido, y los demás aparecen ocultos (solo ✅/❌). Hay pista, y la solución se ofrece tras 3 intentos; si la ves, ese ejercicio queda anotado como «con la solución a la vista» y no cuenta como resuelto por ti. Mide la métrica «ejercicios de código resueltos sin ver la solución»; no cambia tu dominio ni tus repasos.
 - **🎤 Tutor examinador**: en Telegram, escríbele a Hermes «examíname de <tema>». Pregunta de a una (abiertas, de la propia lección), espera tu respuesta, **repregunta hacia tu error** con hasta 3 pistas sin darte la respuesta, puntúa de 0 a 1 y deja la evidencia en la Academia (métrica «preguntas del tutor resueltas sin pistas»; opcionalmente te pregunta antes qué tan seguro estás). Lo flojo pasa a tus tarjetas de repaso. De momento solo mide: no cambia el dominio del tema.
 - **📬 Resumen semanal por Telegram**: los domingos a las 7 p. m., Hermes te manda un mensaje corto con los cinco semáforos del reporte, los minutos de la semana frente a la anterior, tus metas con la fecha estimada (y su confianza) y lo primero que conviene hacer. No usa IA y sale por **tu** Telegram de Hermes (no por el canal de avisos de la Academia, que solo manda cantidades). Para verlo ahora: `curl http://127.0.0.1:8092/api/hermes/semanal`. Para quitarlo o cambiar la hora: `hermes cron list` / `hermes cron edit`.
@@ -112,7 +126,7 @@ con la **🗺️ vista previa** de 10 min como mapa antes de empezar y como repa
 Para seguir acciones sin perder tiempo y **aprender a pronosticar con datos**: cada pronóstico se compara solo con lo
 que de verdad pasó.
 
-- **Lista y acceso rápido**: 💹 en la barra de arriba; la lista se actualiza cada minuto mientras está abierta y «Hoy»
+- **Lista y acceso rápido**: en Noticias → Acciones; la lista se actualiza cada minuto mientras está abierta y «Hoy»
   muestra tus acciones con las alertas primero. Cada persona tiene su propia lista (nadie más la ve).
 - **Alertas**: en cada acción, «avisar si sube de», «si baja de» y «si se mueve más de x % en el día» (4 % por
   defecto), más una nota tuya. Salen en la lista, en «Hoy», en el resumen de la mañana de Hermes y, si activas el cron
@@ -203,7 +217,7 @@ mientras esperas. Lo de fondo de la Academia sigue cediendo.
 - En cada **lección**: «🔎 Fuentes contrastadas» (sale sola si `verificar_lecciones` está activo; si no, con el botón).
 - En **noticias**: «Cómo la cuenta cada fuente» busca hasta tener al menos 5 fuentes (también oficiales y
   verificadores) y muestra la fiabilidad de cada una y el respaldo de cada afirmación.
-- **🔎 Verificar** (arriba): pega una afirmación o una pregunta; queda en tu historial.
+- **🔎 Verificar** (en Noticias): pega una afirmación o una pregunta; queda en tu historial.
 
 ## 💾 Nada se pierde al cerrar una ventana
 
@@ -296,6 +310,28 @@ documentos científicos, la demostración o derivación completa de cada resulta
 ejercicios; ~1-1.5 h cada una). También se puede pedir en una sola lección («🔬 Cargar a máxima profundidad»). Debajo
 de los botones se ve cuántas lecciones del módulo están listas, a máxima profundidad y en cola.
 
+### Voces de una noticia
+
+En 🔎 A fondo, la tarjeta **🗣️ Voces** responde quién habla y desde dónde. Se prepara al pulsar **Comparar fuentes** o **Buscar voces**; la
+rutina diaria no la hace, para no alargar la cola de la IA.
+
+- **El espectro:** lo bien establecido y lo discutido salen de la comparación entre medios; lo que depende del punto de vista lo propone la IA.
+- **Quién habla:** autoridades, empresas, directivos, expertos y afectados, con su relación con el tema (parte interesada, experta, afectada u
+  observadora) y una cita. El programa comprueba que la cita esté en la fuente; si no está, descarta esa voz. De un particular se muestra su papel, no su nombre.
+- **Firman / expertos:** periodistas según los metadatos del artículo e investigaciones previas sobre el tema (OpenAlex), que no opinan de la noticia.
+- **Opinión pública:** cuántas personas están a favor, en contra o matizan, con hasta 3 citas enlazadas por postura. No es una encuesta.
+
+Las voces **no cambian el respaldo** de las afirmaciones: una opinión sigue siendo una opinión aunque se repita mucho.
+
+La opinión pública está **apagada**. Quien administra la enciende en Ajustes → Noticias, sitio por sitio:
+
+| Sitio | Qué necesita | Costo |
+|---|---|---|
+| Hacker News | nada | gratis; solo temas de tecnología, en inglés |
+| Bluesky | tu usuario y una contraseña de aplicación | gratis |
+| Mastodon | tu servidor y un token con permiso `read:search` | gratis; depende de que tu servidor tenga búsqueda de texto |
+| X | tu propia clave de su API | de pago por mensaje leído: hasta 10 por búsqueda y 10 búsquedas al día. Consulta el precio en X |
+
 **🌍 Noticias** se actualizan **una vez al día, a la hora de la actualización diaria** (Ajustes), como todo lo demás;
 no hay botones de descarga manual. Solo se muestran noticias a **máxima profundidad**: artículo completo analizado,
 comparado entre medios y explicado a fondo. Cada día se procesan las 8 que más pesan en las áreas de cada persona
@@ -311,10 +347,13 @@ máxima profundidad, sin el tope de «por adelantado», y reescribe a máxima la
 normal. Así, al levantarte, solo abres y lees. Las lecciones nuevas que abras ese día también nacen a máxima. Van
 primero en la cola (antes que las noticias). Ojo: cada una son varias horas de IA en un PC sin GPU.
 
-**⏳ Cola de la IA** (botón ⏳ arriba, o tocar el indicador de la IA): qué está haciendo la IA para la Academia,
+**⏳ Cola de la IA** (en Más, o tocar el indicador de la IA): qué está haciendo la IA para la Academia,
 qué viene después (en orden, con lo tuyo marcado), por qué espera (otra app usando la IA o PC ocupado) y cuánto del
 procesador (% del PC completo, máx. 100 %) y RAM usan el modelo y la Academia. Corren tantas tareas a la vez como diga Ajustes → Avanzado → IA (1 por defecto). Se actualiza cada 10 s. Las tareas de otras personas solo aparecen como
 «🔒 Tarea de otra persona»; noticias, síntesis y mercado son comunes y se ven tal cual.
+**📥 Reencolar todas las rutas** (2026-12-24): vuelve a poner en la cola las lecciones que faltan de todas tus rutas y metas, o solo
+de las que ya preparabas. Antes te dice cuántas son y cuánto tardarían. Con **dos colas** (Ajustes → Sistema), 🐇 prefiere lo rápido y 🐢 lo largo.
+
 **❌ Fallaron** (2026-10-11): las tareas de la IA que fallaron (las tuyas y las comunes) se guardan 24 h en la Cola con
 su error y un botón **🔄 Reintentar** (o «Reintentar todas»): vuelven a la cola y la IA las hace de nuevo desde el
 principio. Si estás esperando una tarea en cualquier vista (lección, quiz, corrección, noticia…) y falla, aparece un

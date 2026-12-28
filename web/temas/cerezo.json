@@ -1,0 +1,6 @@
+{
+  "nombre": "Cerezo",
+  "descripcion": "Cercana y dulce: rosas de flor",
+  "claro": {"fondo": "#faecef", "panel": "#fffafb", "panel2": "#f3dbe1", "texto": "#35151f", "suave": "#785060", "borde": "#e5c3cd", "acento": "#b02756", "acento-t": "#ffffff", "bien": "#12663f", "mal": "#b2251d", "medio": "#7a4f00"},
+  "oscuro": {"fondo": "#1d0f15", "panel": "#2a1720", "panel2": "#3a212d", "texto": "#f9e6ec", "suave": "#cfa6b4", "borde": "#573242", "acento": "#ff8fb3", "acento-t": "#33061a", "bien": "#74d3a0", "mal": "#ff9a91", "medio": "#edbd62"}
+}

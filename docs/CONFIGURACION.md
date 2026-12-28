@@ -73,6 +73,10 @@ Lo escribe el instalador o la configuración automática. Tras editarlo a mano, 
   "fondo_a_la_vez": 1,                      // de esas, cuántas de fondo (lecciones, noticias); 0 = sin límite. Con 1 cada
                                             // lección termina antes y el resto de slots queda para lo que pides en pantalla;
                                             // con 2 slots, 2 de fondo producen algo más en total pero cada una va más lenta
+  "colas_separadas": false,                 // true = dos colas (reemplaza a las dos opciones anteriores)
+  "cola_rapida": 1, "cola_larga": 1,        // tareas a la vez de cada cola; la suma (máx. 8) = llama-server --parallel N
+  "cola_rapida_min": 10,                    // hasta cuántos minutos suele tardar una tarea «rápida»
+  "colas_ayudan": true,                     // una cola sin tareas de las suyas ayuda a la otra
   "lecciones_adelantadas": 2,               // lecciones listas sin leer por persona (0 = solo al abrirlas)
   "noticias_a_fondo_por_persona": 8,        // noticias diarias a máxima profundidad por persona
   "regiones_por_defecto": {"global": 2},    // regiones de noticias (0-3) de quien aún no eligió las suyas
@@ -82,9 +86,15 @@ Lo escribe el instalador o la configuración automática. Tras editarlo a mano, 
   "administradores": null,                  // null = la primera cuenta permitida
 
   // --- seguridad (ver SEGURIDAD_Y_DATOS.md) ---
+  "puerto_tls": 0,                          // HTTPS en casa con certificado propio (lo enciende el instalador si aceptas); 0 = apagado (ver DISPOSITIVOS.md)
+  "host_tls": "0.0.0.0",                    // interfaz en la que escucha puerto_tls
   "clave_acceso": "",                       // clave para entrar desde otros equipos de tu red; vacío = no se puede
   "redes_locales": ["127.0.0.0/8", "::1/128"], // qué cuenta como «este PC»
-  "hosts_permitidos": []                    // nombres extra (p. ej. "academia.casa"); localhost y *.ts.net ya valen
+  "hosts_permitidos": [],                   // nombres extra (p. ej. "academia.casa"); localhost y *.ts.net ya valen
+  "qa_reglas": true,                        // revisión automática sin IA al guardar ejercicios (pista, cuentas, esquema, fuga)
+  "qa_local": 0,                            // QA con IA local al completar lección (0 apagado, 1 verifica claves + examinador ciego)
+  "qa_externo": 0,                          // QA externo en paralelo con CLI externo (0 apagado, 1-4; consume tokens)
+  "qa_externo_cmd": "claude"                // "claude" o "agy"
 }
 ```
 
@@ -153,6 +163,19 @@ son para practicar idiomas (no tienen región). `palabras` asigna áreas por pal
 `curl -sL <url> | grep -c "<item"`.
 
 
+## Control de calidad configurable (QA, 2026-12-22)
+
+En **Ajustes → 🛠️ Avanzado → 🛡️ Control de calidad automático (QA)** se activan o apagan tres niveles independientes (`app/calidad.py`):
+
+| Clave | Por defecto | Qué hace |
+|---|---|---|
+| `qa_reglas` | `true` | Sin IA: detecta pista de longitud en quiz, fuentes vacías, fugas de prompt, esquema de quiz roto e igualdades numéricas erróneas. Guarda en `calidad_hallazgo`. |
+| `qa_local` | `0` | Con IA local (gasta GPU): segunda lectura (`verificar_claves`) y examinador ciego sin lección. |
+| `qa_externo` | `0` | Con CLI externo (`qa_externo_cmd`: `claude` o `agy`; gasta tokens externos): revisión cruzada al cerrar lecciones (1-4 en paralelo). |
+
+Auditoría en lote: `python3 app/calidad.py --revisar-todo [<usuario>]` · consulta por API: `GET /api/calidad` · botón **🧩 Regenerar solo quiz y tarjetas** (`POST /api/leccion/ejercicios`).
+
+
 ## Rutas vivas (2026-10-27)
 
 | Clave | De fábrica | Qué hace |
@@ -185,6 +208,7 @@ No hay nada más que configurar.
 | `nube_tope_global_usd` | `20` | gasto máximo al mes entre todas las personas |
 | `url_publica` | vacía | dirección con la que se abre la Academia (va dentro del aviso) |
 | `ntfy_url` | `https://ntfy.sh` | servidor de ntfy |
+| `voces_conectores` | `[]` | dónde buscar opinión pública sobre una noticia: `hn`, `bluesky`, `mastodon`, `x` (se cambia en Ajustes → Noticias) |
 
 La clave de la API y el token del bot **no** están aquí: van en `datos/secretos.json`. Se cambian desde Ajustes → 🔔 … → Administración.
 Las opciones de cada persona (usar la API, tope, avisos, modo corto) están en su perfil y en la base.

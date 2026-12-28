@@ -26,6 +26,7 @@ Pulsa **Guardar perfil**.
 ## 🛠️ Avanzado (si sabes lo que haces)
 
 - **Dónde corre la IA:** servidor, modelo y buscador. Usa **Probar conexión** antes de **Guardar**.
+- **Control de calidad (QA):** revisión automática sin IA activa por defecto; puedes encender el QA con IA local o externo si quieres doble verificación.
 - **Regiones y fuentes:** agrega una región (p. ej. tu país) y sus periódicos con su RSS → **Probar** → **Agregar**.
 - **Actualización diaria:** a qué hora prepara noticias y lecciones (mejor cuando no uses el PC).
 - **Esta instalación:** versión y botón **Actualizar**.

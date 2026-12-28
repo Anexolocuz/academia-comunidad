@@ -1,0 +1,6 @@
+{
+  "nombre": "Cítrica",
+  "descripcion": "Con energía: lima y limón",
+  "claro": {"fondo": "#f4f6dc", "panel": "#fffffa", "panel2": "#e6eab9", "texto": "#232a0a", "suave": "#5a6134", "borde": "#cdd48f", "acento": "#4f6b00", "acento-t": "#ffffff", "bien": "#12663f", "mal": "#b3261e", "medio": "#7a4f00"},
+  "oscuro": {"fondo": "#12150a", "panel": "#1b2010", "panel2": "#282f18", "texto": "#eff3dc", "suave": "#b4bc93", "borde": "#3e4825", "acento": "#d0ec4a", "acento-t": "#1a2000", "bien": "#74d3a0", "mal": "#ff9a91", "medio": "#edbd62"}
+}

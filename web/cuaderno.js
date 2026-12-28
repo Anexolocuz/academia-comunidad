@@ -17,7 +17,7 @@ VISTAS.cuaderno = async ([id, accion], q) => {
 
 async function listaCuaderno() {
   const d = await api("cuaderno");
-  vista.innerHTML = `<div class="fila entre"><h1 style="margin:0">✍️ Cuaderno</h1><button class="btn pri" onclick="ir('cuaderno/nueva')">＋ Nueva nota</button></div>
+  vista.innerHTML = `<div class="fila entre"><h1 style="margin:0">Cuaderno</h1><button class="btn pri" onclick="ir('cuaderno/nueva')">＋ Nueva nota</button></div>
     <p class="suave">Escribe con el S Pen en la tablet o el celular. Todo se guarda en tu PC. «Evaluar» hace que la IA lea tu letra, la transcriba, corrija errores y proponga tarjetas.
     Escribir a mano y explicar con tus palabras (Feynman) fija mucho mejor que copiar.</p>
     <div class="miniaturas">${d.notas.map((n) => `<div class="tarjeta miniatura" onclick="ir('cuaderno/${n.id}')">
@@ -34,9 +34,9 @@ async function verNota(id) {
   E.areaActual = n.area; E.temaActual = n.tema;
   vista.innerHTML = `<button class="btn fantasma peq" onclick="ir('cuaderno')">← Cuaderno</button>
     <h1>${esc(n.titulo)}</h1>
-    <div class="fila" style="margin-bottom:.8rem"><button class="btn pri" onclick="ir('cuaderno/${id}/editar')">✏️ Seguir escribiendo</button>
-      <button class="btn" id="evaluar">🧠 ${ev ? "Evaluar de nuevo" : "Evaluar con IA"}</button>
-      ${n.tema ? `<button class="btn" onclick="ir('tema/${n.tema}')">📖 Ver lección</button><button class="btn" id="entregarNota">📤 Entregar como práctica</button>` : ""}
+    <div class="fila" style="margin-bottom:.8rem"><button class="btn pri" onclick="ir('cuaderno/${id}/editar')">Seguir escribiendo</button>
+      <button class="btn" id="evaluar">${ev ? "Evaluar de nuevo" : "Evaluar con IA"}</button>
+      ${n.tema ? `<button class="btn" onclick="ir('tema/${n.tema}')">Ver lección</button><button class="btn" id="entregarNota">Entregar como práctica</button>` : ""}
       <button class="btn fantasma" id="borrar">🗑</button></div>
     <div id="evEstado"></div>
     <div class="rejilla" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr))">
@@ -46,7 +46,7 @@ async function verNota(id) {
   $("#evaluar").onclick = () => evaluarNota(id);
   if ($("#entregarNota")) $("#entregarNota").onclick = async () => {
     const r = await api("entregas?tema=" + encodeURIComponent(n.tema));
-    modal(`<h2>📤 Entregar como práctica</h2><label>¿Qué ejercicio es?</label><select id="mEj">${r.ejercicios.map((e) => `<option value="${e.n}">${esc(e.titulo)} — ${esc(e.enunciado.slice(0, 60))}…</option>`).join("")}<option value="otro">Otro…</option></select>
+    modal(`<h2>Entregar como práctica</h2><label>¿Qué ejercicio es?</label><select id="mEj">${r.ejercicios.map((e) => `<option value="${e.n}">${esc(e.titulo)} — ${esc(e.enunciado.slice(0, 60))}…</option>`).join("")}<option value="otro">Otro…</option></select>
       <input type="text" id="mOtro" placeholder="¿Qué es?" hidden style="margin-top:.4rem">
       <div class="fila" style="margin-top:.8rem"><button class="btn pri" id="mEnviar">Entregar</button><button class="btn" onclick="cerrarModal()">Cancelar</button></div>`, (c) => {
       $("#mEj", c).onchange = () => ($("#mOtro").hidden = $("#mEj").value !== "otro");
@@ -66,8 +66,8 @@ function pintarEvaluacion(id, ev) {
       ${ev.correcto.length ? `<p>✅ <b>Bien:</b></p><ul>${ev.correcto.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
       ${ev.errores.length ? `<p>❌ <b>Errores:</b></p><ul>${ev.errores.map((x) => `<li class="md-inline">${esc(x)}</li>`).join("")}</ul>` : `<p>Sin errores detectados.</p>`}
       ${ev.mejoras.length ? `<p>➕ <b>Para mejorar tus apuntes:</b></p><ul>${ev.mejoras.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
-      ${ev.tarjetas.length ? `<button class="btn pri" id="evTarj">➕ Agregar ${ev.tarjetas.length} tarjetas a mi repaso</button>` : ""}</div>
-    <details class="tarjeta" open><summary><b>📝 Transcripción</b></summary><div class="leccion" id="evTrans"></div></details>`;
+      ${ev.tarjetas.length ? `<button class="btn pri" id="evTarj">Agregar ${ev.tarjetas.length} tarjetas a mi repaso</button>` : ""}</div>
+    <details class="tarjeta" open><summary><b>Transcripción</b></summary><div class="leccion" id="evTrans"></div></details>`;
   pintarMd($("#evTrans"), ev.transcripcion);
   renderMath($("#evCuerpo"));
   if ($("#evTarj")) $("#evTarj").onclick = async () => { const r = await api("cuaderno/tarjetas", { id }); aviso(`${r.agregadas} tarjetas agregadas`); $("#evTarj").disabled = true; };
@@ -97,8 +97,8 @@ async function editor(id, temaInicial, ejercicio, tarea) {
   const temaTxt = (tid) => (temas.find((t) => t.id === tid) || {}).txt || "";
   vista.innerHTML = `<div class="fila entre" style="margin-bottom:.5rem"><button class="btn fantasma peq" id="volver">← Cuaderno</button>
       <input type="text" id="titulo" placeholder="Título" value="${esc(nota?.titulo && nota.titulo !== "Apuntes" ? nota.titulo : ejercicio ? (/^\d+$/.test(ejercicio) ? "Práctica · Ejercicio " + ejercicio : "Práctica · " + ejercicio) : "")}" style="flex:1;min-width:140px;max-width:420px">
-      <button class="btn ${ejercicio ? "" : "pri"}" id="guardar">💾 Guardar</button>
-      ${ejercicio ? `<button class="btn pri" id="guardarEntregar">📤 Guardar y entregar</button>` : `<button class="btn" id="guardarEval">🧠 Guardar y evaluar</button>`}</div>
+      <button class="btn ${ejercicio ? "" : "pri"}" id="guardar">Guardar</button>
+      ${ejercicio ? `<button class="btn pri" id="guardarEntregar">Guardar y entregar</button>` : `<button class="btn" id="guardarEval">Guardar y evaluar</button>`}</div>
     ${ejercicio ? `<div class="tarjeta peq" style="border-color:var(--acento);padding:.5rem .8rem">Estás resolviendo la práctica: <b>${/^\d+$/.test(ejercicio) ? "Ejercicio " + esc(ejercicio) : esc(ejercicio)}</b>. Al terminar pulsa «📤 Guardar y entregar» y la IA lo corrige.</div>` : ""}
     <div class="fila" style="margin-bottom:.5rem"><input type="text" id="temaBus" list="listaTemas" placeholder="Tema del currículo (opcional): escribe para buscar…" value="${esc(temaTxt(S.tema))}" style="flex:1">
       <datalist id="listaTemas">${temas.map((t) => `<option value="${esc(t.txt)}">`).join("")}</datalist></div>

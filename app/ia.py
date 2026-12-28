@@ -11,6 +11,7 @@ Open WebUI...) el trabajo de fondo espera, y uno interactivo pregunta antes de
 interrumpir (o usa el modelo ligero). Si el monitor de GPU (aigate_url: JSON con «busy» o «game») dice que estás jugando, el
 fondo también espera.
 """
+import collections
 import heapq
 import itertools
 import json
@@ -62,6 +63,23 @@ class Conflicto(Exception):
 def _get_json(url, timeout=5):
     with urllib.request.urlopen(url, timeout=timeout) as r:
         return json.loads(r.read())
+
+
+ultimo_error = None
+ultimo_ok = 0.0
+
+
+def modelo_disponible(modelo=None):
+    """True si el modelo configurado aparece en `/v1/models` del servidor local, False si no, None si no responde."""
+    m = modelo or _c("modelo")
+    if not m or not LLAMA():
+        return None
+    try:
+        datos = _get_json(f"{LLAMA()}/v1/models", 3)
+        ids = {x.get("id") for x in (datos.get("data") or []) if isinstance(x, dict)}
+        return m in ids if ids else False
+    except Exception:
+        return None
 
 
 def modelos_cargados():
@@ -152,17 +170,20 @@ def usuario_esperando():
 
 EVITAR = ("youtube.com", "youtu.be", "tiktok.com", "facebook.com", "instagram.com", "pinterest.", "x.com/",
           "twitter.com", "reddit.com", "quora.com", "brainly.", "scribd.com", "slideshare.net", "linkedin.com")
-CONFIABLES = (".edu", ".gov", ".ac.", "wikipedia.org", "openstax.org", "libretexts.org", "khanacademy.org",
+CONFIABLES = (".edu", ".gov", ".ac.", "wikipedia.org", "wikibooks.org", "openstax.org", "libretexts.org", "khanacademy.org",
               "britannica.com", "nature.com", "science.org", "ieee.org", "mit.edu", "stanford.edu", "nih.gov",
               "nasa.gov", "who.int", "un.org", "imf.org", "worldbank.org", "banrep.gov.co", "investopedia.com",
-              "mathworks.com", "arxiv.org", "acm.org", "unam.mx", "unal.edu.co", ".edu.co", "docs.", "developer.mozilla")
+              "mathworks.com", "arxiv.org", "acm.org", "doaj.org", "hal.science", "scielo.", "redalyc.org",
+              "dialnet.unirioja.es", "europepmc.org", "gutenberg.org", "developer.android.com", "kernel.org",
+              "unam.mx", "unal.edu.co", ".edu.co", "docs.", "developer.mozilla")
 
 
 def _confianza(url):
     return 2 if any(c in url for c in CONFIABLES) else 1
 
 
-_busq = {"lock": threading.Lock(), "ultima": 0.0, "pausa_hasta": 0.0, "cache": {}, "intervalo": 1.2}
+_busq = {"lock": threading.Lock(), "ultima": 0.0, "pausa_hasta": 0.0, "cache": {},
+         "intervalo": 1.2, "motores_caidos": set()}
 INTERVALO_BUSQUEDA = 1.2      # segundos entre consultas a SearXNG (los motores suspenden si se les pide de golpe)
 INTERVALO_MAXIMO = 6.0        # tope del frenado automático
 CACHE_BUSQUEDA = 6 * 3600     # la misma consulta no se repite en 6 h
@@ -193,17 +214,19 @@ def buscar_web(consulta, n=6, idioma="es"):
         _busq["ultima"] = time.time()
     if datos is None:
         return []
-    caidos = [e for e in datos.get("unresponsive_engines") or [] if "too many" in str(e).lower() or "suspend" in str(e).lower()]
-    # Frenado automático (2026-10-28): con un motor suspendido el ritmo se duplica (hasta 6 s entre consultas) y
-    # vuelve poco a poco a 1,2 s con respuestas limpias. Antes solo se pausaba si NO había resultados: con Brave y
-    # Google suspendidos todo el día (51 pausas/día) se seguía consultando a 1,2 s y no se recuperaban nunca.
-    # Solo frena un rechazo NUEVO: los que dicen «Suspended: …» son motores que SearXNG ya no está consultando.
-    nuevos = [e for e in caidos if not str(e).lower().count("suspended")]
+    caidos = [e for e in datos.get("unresponsive_engines") or []
+              if "too many" in str(e).lower() or "suspend" in str(e).lower()]
+    nombres_caidos = {str(e[0] if isinstance(e, (list, tuple)) and e else e).strip().lower() for e in caidos}
     with _busq["lock"]:
-        _busq["intervalo"] = (min(INTERVALO_MAXIMO, _busq["intervalo"] * 2) if nuevos
-                              else max(INTERVALO_BUSQUEDA, _busq["intervalo"] * 0.9))
+        nuevos = nombres_caidos - _busq["motores_caidos"]
+        if nuevos or (caidos and not datos.get("results")):
+            _busq["intervalo"] = min(INTERVALO_MAXIMO, max(_busq["intervalo"], INTERVALO_BUSQUEDA) * 2)
+        elif not caidos:
+            _busq["intervalo"] = max(INTERVALO_BUSQUEDA, _busq["intervalo"] * 0.9)
+        _busq["motores_caidos"] = nombres_caidos
     if caidos and not datos.get("results"):
-        _busq["pausa_hasta"] = time.time() + 300
+        with _busq["lock"]:
+            _busq["pausa_hasta"] = time.time() + 300
         print(f"búsqueda web en pausa 5 min: {caidos}", flush=True)
         return []
     vistos, out = set(), []
@@ -248,12 +271,48 @@ class Trabajo:
                 "pos": cola.posicion(self) if self.estado == "cola" else 0}
 
 
-MAX_PARALELOS = 4
+MAX_PARALELOS = 8
+
+
+def _entero(clave, defecto, minimo, maximo):
+    try:
+        v = config.C.get(clave)
+        return defecto if v is None or v == "" else max(minimo, min(maximo, int(v)))
+    except (TypeError, ValueError):
+        return defecto
+
+
+def colas_separadas():
+    """Dos colas en este equipo (2026-12-24): una prefiere las tareas rápidas y la otra las largas."""
+    return bool(config.C.get("colas_separadas"))
+
+
+def tamano_colas():
+    """(rápida, larga): cuántas tareas a la vez hace cada cola. La suma nunca pasa de MAX_PARALELOS."""
+    r = _entero("cola_rapida", 1, 0, MAX_PARALELOS)
+    return r, min(_entero("cola_larga", 1, 0, MAX_PARALELOS), MAX_PARALELOS - r)
+
+
+def clase_hilo(n):
+    """Los primeros hilos locales son de la cola rápida; los siguientes, de la larga."""
+    return "rapida" if n < tamano_colas()[0] else "larga"
+
+
+def clase(t, dur):
+    """«rapida» o «larga» según lo que suele tardar ese tipo de tarea (mediana real, `duraciones()`)."""
+    return "rapida" if dur.get(t.tipo, 300) <= _entero("cola_rapida_min", 10, 1, 240) * 60 else "larga"
+
+
+def _ayudan():
+    """¿Una cola sin tareas propias toma de la otra? Si una tiene 0 hilos, siempre: si no, sus tareas nunca se harían."""
+    return config.C.get("colas_ayudan") is not False or 0 in tamano_colas()
 
 
 def paralelos():
     """Cuántas tareas manda la Academia a la vez al servidor de IA (`trabajos_paralelos`, 0 = carril local en pausa).
     Con >0 debe coincidir con los «slots» del servidor (llama-server --parallel N); si no, solo se encolan allá."""
+    if colas_separadas():
+        return min(MAX_PARALELOS, sum(tamano_colas()))
     try:
         v = config.C.get("trabajos_paralelos")
         return 1 if v is None or v == "" else max(0, min(MAX_PARALELOS, int(v)))
@@ -268,6 +327,8 @@ def fondo_a_la_vez():
     """Cuántas tareas de fondo (prioridad > 0) se hacen a la vez en el equipo (`fondo_a_la_vez`, 1 por defecto;
     0 = sin límite, como antes del 2026-11-18). Con 2 slots y 2 lecciones a la vez cada una iba a media velocidad y
     lo que pedía la persona esperaba detrás; con 1, las lecciones salen una por una y el otro slot queda libre."""
+    if colas_separadas():      # cada cola ya dice cuántas hace a la vez
+        return 0
     try:
         v = config.C.get("fondo_a_la_vez")
         return 1 if v is None else max(0, int(v))
@@ -298,12 +359,23 @@ def _gancho(nombre, t):
             traceback.print_exc()
 
 
+class _Trabajos(dict):
+    """Las tareas por id. Las recorre medio servidor mientras otros hilos agregan y quitan: `values()` e `items()` dan una
+    copia, porque recorrer el diccionario vivo lanzaba «dictionary changed size during iteration» (un 500 al azar)."""
+
+    def values(self):
+        return list(super().values())
+
+    def items(self):
+        return list(super().items())
+
+
 class Cola:
     def __init__(self):
         self._h, self._cv = [], threading.Condition()
         self._n = itertools.count()
         self._frente = itertools.count(-1, -1)   # números que van ANTES de todos los demás (botón «Primero»)
-        self.trabajos = {}
+        self.trabajos = _Trabajos()
         self.actuales = []    # las que corren ahora (hasta `paralelos()` a la vez)
         for i in range(MAX_PARALELOS):   # los hilos de más duermen; así el número se cambia sin reiniciar
             threading.Thread(target=self._bucle, args=(i,), daemon=True, name=f"ia-cola-{i}").start()
@@ -350,10 +422,12 @@ class Cola:
             return sum(1 for p, _, t in self._h if p == 1 and (tipo is None or t.tipo == tipo))
 
     def decidir(self, tid, permiso):
-        t = self.trabajos.get(tid)
-        if t and t.estado == "conflicto":
-            t.permiso, t.estado = permiso, "cola"
-            self.poner(t)
+        with self._cv:                  # bajo candado: dos pulsaciones (o la vuelta automática) no la encolan dos veces
+            t = self.trabajos.get(tid)
+            if t and t.estado == "conflicto":
+                t.permiso, t.estado = permiso, "cola"
+                heapq.heappush(self._h, (t.prioridad, next(self._n), t))
+                self._cv.notify()
         return t
 
     def reintentar(self, t):
@@ -367,6 +441,7 @@ class Cola:
             t.pedidos = 0
             heapq.heappush(self._h, (t.prioridad, next(self._n), t))
             self._cv.notify()
+        _gancho("poner", t)             # al fallar salió del diario: si no vuelve, un reinicio la perdería sin aviso
         return True
 
     def mover(self, tid, accion):
@@ -459,26 +534,39 @@ class Cola:
     def subir(self, t):
         """Pasa un trabajo de fondo a interactivo (el usuario lo está esperando)."""
         with self._cv:
-            self._h = [x for x in self._h if x[2] is not t]
-            heapq.heapify(self._h)
             t.prioridad, t.no_antes = 0, 0
+            resto = [x for x in self._h if x[2] is not t]
+            if len(resto) == len(self._h):
+                return                  # un hilo ya la tomó: volver a ponerla la haría dos veces
+            self._h = resto
+            heapq.heapify(self._h)
             heapq.heappush(self._h, (0, next(self._n), t))
             self._cv.notify()
 
-    def _elegir(self, listos, carril):
+    def _elegir(self, listos, carril, n=0, dur=None):
         """Qué tarea toma un hilo. Sin carril de nube (`trabajos_nube` = 0) se conserva el comportamiento de siempre.
         Con él: el carril de la nube toma solo lo que la API puede hacer (y solo si responde); el local toma primero
         lo que SOLO puede hacer en el equipo y, de lo elegible para la nube, únicamente cuando el carril de la nube
         está lleno o la API no está disponible (así lo que falte pasa a lo local).
         En el equipo, como mucho `fondo_a_la_vez()` tareas de fondo a la vez: los demás slots quedan para lo que una
-        persona espera en pantalla (prioridad 0). Así cada lección termina antes y la Academia sigue respondiendo."""
+        persona espera en pantalla (prioridad 0). Así cada lección termina antes y la Academia sigue respondiendo.
+        Con `colas_separadas`, el hilo `n` es de la cola rápida o de la larga: toma primero lo que alguien espera, luego
+        lo de su clase (en el orden de la cola) y, si no hay y `colas_ayudan`, lo de la otra."""
+        clave = None
+        if carril != "nube" and colas_separadas():
+            mia, dur = clase_hilo(n), dur or DUR_DEFECTO
+            if not _ayudan():
+                listos = [x for x in listos if x[0] == 0 or clase(x[2], dur) == mia]
+
+            def clave(x):
+                return (x[0] != 0, clase(x[2], dur) != mia, x[:2])
         if carril != "nube" and fondo_a_la_vez():
             fondo = sum(1 for t in self.actuales
                         if getattr(t, "prioridad", 1) > 0 and getattr(t, "carril", "") != "nube")
             if fondo >= fondo_a_la_vez():
                 listos = [x for x in listos if x[0] == 0]
         if not en_nube():
-            return min(listos) if listos else None
+            return min(listos, key=clave) if listos else None
         nube_llena = sum(1 for t in self.actuales if getattr(t, "carril", "") == "nube") >= en_nube()
         sana = nube.sana()
         memo = {}
@@ -488,7 +576,7 @@ class Cola:
             if k not in memo:
                 memo[k] = sana and nube.aplicable(x[2].tipo, x[2].usuario, x[2].etiqueta)[0] is not None
             return memo[k]
-        orden = sorted(listos)
+        orden = sorted(listos, key=clave)
         if carril == "nube":
             return next((x for x in orden if elegible(x)), None)
         solo_local = next((x for x in orden if not elegible(x)), None)
@@ -502,21 +590,23 @@ class Cola:
             if n >= (en_nube() if carril == "nube" else paralelos()):   # hilo de sobra con la configuración actual
                 time.sleep(5)
                 continue
+            if time.time() - ultimo_chequeo > 20:
+                ultimo_chequeo = time.time()
+                self._reintentar_conflictos()       # consulta la red: sin el candado tomado
+            dur = duraciones() if carril != "nube" and colas_separadas() else None   # consulta la base: sin el candado
             with self._cv:
-                if time.time() - ultimo_chequeo > 20:
-                    ultimo_chequeo = time.time()
-                    self._reintentar_conflictos()
                 ahora = time.time()
                 listos = [x for x in self._h if x[2].no_antes <= ahora]
                 if not listos:
                     self._cv.wait(5)
                     continue
-                item = self._elegir(listos, carril)
+                item = self._elegir(listos, carril, n, dur)
                 if item is None:
                     self._cv.wait(5)
                     continue
                 t = self._sacar(item)
                 t.carril = carril if en_nube() else ""
+                t.hilo = n if carril != "nube" else None
                 self.actuales.append(t)
             try:
                 self._correr(t)
@@ -538,15 +628,19 @@ class Cola:
 
     def _reintentar_conflictos(self):
         # Una tarea en «conflicto» = esperando en la cola a que otra app suelte la IA; vuelve sola en cuanto quede libre
-        esperando = [t for t in self.trabajos.values() if t.estado == "conflicto"]
+        with self._cv:
+            esperando = [t for t in self.trabajos.values() if t.estado == "conflicto"]
         if not esperando:
             return
         libre = not otros_modelos()
         cede = libre or (any(t.prioridad == 0 for t in esperando) and not otros_modelos(usuario_espera=True))
-        for t in esperando:
-            if libre or (cede and t.prioridad == 0):
-                t.estado = "cola"
-                heapq.heappush(self._h, (t.prioridad, self._puesto(t), t))
+        with self._cv:
+            for t in esperando:
+                if t.estado != "conflicto" or t.id not in self.trabajos:
+                    continue            # mientras se consultaba, otro hilo la devolvió o la persona la quitó
+                if libre or (cede and t.prioridad == 0):
+                    t.estado = "cola"
+                    heapq.heappush(self._h, (t.prioridad, self._puesto(t), t))
 
     def _correr(self, t):
         # Una tarea que irá a la API (nube.py) no usa la tarjeta gráfica: no espera a que Hermes u otro modelo se descargue
@@ -571,8 +665,8 @@ class Cola:
         except Exception as e:
             traceback.print_exc()
             t.estado, t.error = "error", f"{type(e).__name__}: {e}"
-        t.terminado = time.time()
-        if t.estado in ("listo", "error"):
+        if t.estado in ("listo", "error"):      # en «conflicto» sigue pendiente: con hora de fin, _limpiar la borraba
+            t.terminado = time.time()
             _gancho("fin", t)
         if t.estado in ("listo", "error") and t.usuario:
             guardar_resultado(t)
@@ -581,7 +675,7 @@ class Cola:
         # los terminados bien se olvidan a la hora; los fallidos se guardan 24 h para poder reintentarlos
         ahora = time.time()
         for k in [k for k, t in self.trabajos.items()
-                  if t.terminado and t.terminado < ahora - (86400 if t.estado == "error" else 3600)]:
+                  if t.estado in ("listo", "error") and t.terminado and t.terminado < ahora - (86400 if t.estado == "error" else 3600)]:
             del self.trabajos[k]
 
 
@@ -628,6 +722,42 @@ def _restante(t, d, ahora):
     return max(d - trans, 0.1 * d, 30.0)
 
 
+def _estimar_colas(lista, dur, ahora, n):
+    """Como `estimar`, con las dos colas: cada hilo que se libera toma lo que elegiría `Cola._elegir`."""
+    libre, out, sin_hilo = {}, {}, []
+    for t in (t for t in lista if t.estado == "corriendo"):
+        fin = _restante(t, dur.get(t.tipo, 300), ahora)
+        out[t.id] = (0, round(fin))
+        h = getattr(t, "hilo", None)
+        if h is not None and h < n and h not in libre:
+            libre[h] = fin
+        else:
+            sin_hilo.append(fin)
+    for fin in sin_hilo:
+        h = next((i for i in range(n) if i not in libre), None)
+        if h is not None:
+            libre[h] = fin
+    pendientes = {(p, c): collections.deque() for p in (True, False) for c in ("rapida", "larga")}
+    for t in lista:
+        if t.estado in ("cola", "conflicto"):
+            pendientes[t.prioridad == 0, clase(t, dur)].append(t)
+    hilos, ayudan = [(libre.get(i, 0.0), i) for i in range(n)], _ayudan()
+    heapq.heapify(hilos)
+    while hilos:
+        cuando, i = heapq.heappop(hilos)
+        mia = clase_hilo(i)
+        otra = "larga" if mia == "rapida" else "rapida"
+        orden = [(True, mia), (True, otra), (False, mia)] + ([(False, otra)] if ayudan else [])
+        t = next((pendientes[k].popleft() for k in orden if pendientes[k]), None)
+        if t is None:
+            continue                    # ese hilo ya no tiene nada más que hacer
+        empieza = max(cuando, (t.no_antes or 0) - ahora)
+        fin = empieza + dur.get(t.tipo, 300)
+        out[t.id] = (round(empieza), round(fin))
+        heapq.heappush(hilos, (fin, i))
+    return out
+
+
 def estimar(lista, dur=None, ahora=None):
     """{id: (empieza_en, termina_en)} en segundos desde ahora, simulando los carriles del equipo: `paralelos()` slots,
     de los que como mucho `fondo_a_la_vez()` hacen trabajo de fondo; lo que una persona espera usa los demás (o todos
@@ -636,6 +766,8 @@ def estimar(lista, dur=None, ahora=None):
     n = paralelos()
     if n <= 0:
         return {}
+    if colas_separadas():
+        return _estimar_colas(lista, dur, ahora, n)
     cap = min(n, fondo_a_la_vez() or n)
     carriles = [0.0] * n
     fondo = list(range(cap))
@@ -712,12 +844,13 @@ class Contexto:
         self.t.pedidos = getattr(self.t, "pedidos", 0) + 1
         return _c("modelo")
 
-    def chat(self, mensajes, max_tokens=1800, temperatura=0.6, esquema=None, mostrar=True, semilla=None):
+    def chat(self, mensajes, max_tokens=1800, temperatura=0.6, esquema=None, mostrar=True, semilla=None, sanear=None):
         """Llama al modelo con streaming. Si `esquema` (JSON Schema) se da,
         la salida queda forzada a ese formato y se devuelve ya parseada; si el
         modelo se enreda (JSON cortado), se reintenta una vez con más margen."""
+        limpiar = sanear or (lambda x: x)
         try:
-            return _validada(self._chat(mensajes, max_tokens, temperatura, esquema, mostrar, semilla), esquema)
+            return _validada(limpiar(self._chat(mensajes, max_tokens, temperatura, esquema, mostrar, semilla)), esquema)
         except ValueError as e:
             if not esquema:
                 raise
@@ -725,8 +858,8 @@ class Contexto:
             extra = [{"role": "user", "content": "Responde de nuevo SOLO con el JSON, compacto en una sola línea, "
                                                  "con textos breves, usando EXACTAMENTE los nombres de campo del esquema."
                                                  + (f" Error anterior: {e}" if str(e) else "")}]
-            return _validada(self._chat(mensajes + extra, int(max_tokens * 1.5), min(1.0, temperatura + 0.2), esquema,
-                                        mostrar, semilla + 1 if semilla else None), esquema)
+            return _validada(limpiar(self._chat(mensajes + extra, int(max_tokens * 1.5), min(1.0, temperatura + 0.2),
+                                                esquema, mostrar, semilla + 1 if semilla else None)), esquema)
 
     def _chat(self, mensajes, max_tokens, temperatura, esquema, mostrar, semilla=None):
         # API de IA opcional (nube.py): solo si la persona la activó para este tipo de tarea y hay tope; si no
@@ -762,30 +895,65 @@ class Contexto:
                     "Responde SOLO con un objeto JSON válido (sin texto antes ni después, sin bloque de código) que "
                     "cumpla este esquema JSON:\n" + json.dumps(esquema, ensure_ascii=False))}]
         req = urllib.request.Request(url, data=json.dumps(cuerpo).encode(), headers=cabeceras)
-        salida = []
+        salida, error_stream = [], None
         if mostrar:
             self.t.texto = ""
-        with urllib.request.urlopen(req, timeout=1800) as r:
-            for linea in r:
-                linea = linea.strip()
-                if not linea.startswith(b"data:"):
-                    continue
-                dato = linea[5:].strip()
-                if dato == b"[DONE]":
-                    break
-                try:
-                    trozo = json.loads(dato)["choices"][0]["delta"].get("content") or ""
-                except (ValueError, KeyError, IndexError):
-                    continue
-                salida.append(trozo)
-                if mostrar:
-                    self.t.texto += trozo
-                if len(salida) % 40 == 0 and en_bucle("".join(salida[-200:])):
-                    raise ValueError("el modelo entró en un bucle de repetición")
+        try:
+            with urllib.request.urlopen(req, timeout=1800) as r:
+                for linea in r:
+                    linea = linea.strip()
+                    if not linea.startswith(b"data:"):
+                        continue
+                    dato = linea[5:].strip()
+                    if dato == b"[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(dato)
+                    except ValueError:
+                        continue
+                    if isinstance(chunk, dict) and (chunk.get("error") or chunk.get("failed")):
+                        err = chunk.get("error")
+                        error_stream = err.get("message") if isinstance(err, dict) else str(err or "error en la respuesta")
+                    try:
+                        choice = (chunk.get("choices") or [{}])[0]
+                        if choice.get("finish_reason") == "error" and not error_stream:
+                            error_stream = "el modelo terminó con error"
+                        trozo = (choice.get("delta") or {}).get("content") or ""
+                    except (AttributeError, IndexError, TypeError):
+                        trozo = ""
+                    if trozo:
+                        salida.append(trozo)
+                        if mostrar:
+                            self.t.texto += trozo
+                        if len(salida) % 40 == 0 and en_bucle("".join(salida[-200:])):
+                            raise ValueError("el modelo entró en un bucle de repetición")
+        except Exception as e:
+            _registrar_error_ia(e)
+            raise
+        if error_stream:
+            err = RuntimeError(f"error del servidor de IA: {str(error_stream)[:240]}")
+            _registrar_error_ia(err)
+            raise err
         texto = "".join(salida).strip()
+        if not texto:
+            err = RuntimeError("el servidor de IA devolvió una respuesta vacía")
+            _registrar_error_ia(err)
+            raise err
+        _registrar_ok_ia()
         if esquema:
             return parsear_json(texto)
         return texto
+
+
+def _registrar_error_ia(e):
+    global ultimo_error
+    ultimo_error = {"cuando": time.time(), "mensaje": f"{type(e).__name__}: {e}"[:260]}
+
+
+def _registrar_ok_ia():
+    global ultimo_error, ultimo_ok
+    ultimo_ok = time.time()
+    ultimo_error = None
 
 
 def en_bucle(texto):

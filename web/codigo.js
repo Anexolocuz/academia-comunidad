@@ -10,7 +10,7 @@ async function montarCodigo(tid, caja) {
   const cuerpo = () => {
     caja.innerHTML = `<div class="tarjeta"><h2 style="margin-top:0">5️⃣ Practica con código (Python)</h2>
       <p class="suave peq">Un ejercicio sobre este tema que se corrige <b>ejecutando tu código</b> contra casos de prueba (algunos ocultos). Es evidencia objetiva de que sabes aplicarlo: no depende de que una IA opine. Corre en un entorno aislado, sin red ni acceso a tus archivos.</p>
-      <div class="fila"><button class="btn pri" id="cdNuevo">➕ Nuevo ejercicio</button><span id="cdEstado" class="suave peq"></span></div>
+      <div class="fila"><button class="btn pri" id="cdNuevo">Nuevo ejercicio</button><span id="cdEstado" class="suave peq"></span></div>
       ${est.ejercicios.length ? `<ul class="temas" style="margin-top:.5rem">${est.ejercicios.map((x) => `<li data-ej="${x.id}" tabindex="0"><span style="flex:1;min-width:0"><b>${esc(x.titulo || "Ejercicio")}</b><br><span class="suave peq">${x.intentos} intento${x.intentos === 1 ? "" : "s"}</span></span>
         ${x.limpio ? `<span class="etq bien">✅ resuelto</span>` : x.aprobado ? `<span class="etq medio">resuelto con la solución a la vista</span>` : `<span class="etq">pendiente</span>`}</li>`).join("")}</ul>` : ""}
       <div id="cdEjercicio"></div></div>`;
@@ -37,7 +37,7 @@ async function montarCodigo(tid, caja) {
     z.innerHTML = `<h3>${esc(x.titulo)}</h3><div class="leccion" id="cdEnun"></div>
       <p class="suave peq">Función a escribir: <code>${esc(x.funcion)}</code> · casos visibles: ${x.visibles.length} · ocultos: ${x.ocultos}</p>
       <textarea id="cdCodigo" spellcheck="false" autocapitalize="off" autocomplete="off" style="font-family:ui-monospace,monospace;min-height:220px;tab-size:4;white-space:pre"></textarea>
-      <div class="fila" style="margin-top:.4rem"><button class="btn pri" id="cdEjecutar">▶ Ejecutar</button><button class="btn" id="cdPista">💡 Pista</button>
+      <div class="fila" style="margin-top:.4rem"><button class="btn pri" id="cdEjecutar">▶ Ejecutar</button><button class="btn" id="cdPista">Pista</button>
         <button class="btn fantasma" id="cdSol" ${vioSolucion || intentos >= 3 ? "" : "hidden"}>👁 Ver la solución</button><span id="cdRes0" class="suave peq"></span></div>
       <div id="cdPistaT" class="peq" hidden></div><div id="cdRes"></div><div id="cdSolT"></div>`;
     pintarMd($("#cdEnun"), x.enunciado);

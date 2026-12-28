@@ -1,0 +1,6 @@
+{
+  "nombre": "Medianoche",
+  "descripcion": "Elegante: azul noche con dorado",
+  "claro": {"fondo": "#eaedf6", "panel": "#ffffff", "panel2": "#d9dff0", "texto": "#121a38", "suave": "#4b5579", "borde": "#bec7e0", "acento": "#885800", "acento-t": "#ffffff", "bien": "#12663f", "mal": "#b3261e", "medio": "#7a4f00"},
+  "oscuro": {"fondo": "#090d1f", "panel": "#111734", "panel2": "#1b2349", "texto": "#e8ebfa", "suave": "#a5aed2", "borde": "#303b6b", "acento": "#f2c14e", "acento-t": "#221600", "bien": "#74d3a0", "mal": "#ff9a91", "medio": "#edbd62"}
+}

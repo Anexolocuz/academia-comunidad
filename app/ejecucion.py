@@ -158,7 +158,7 @@ def _herramientas():
 def _orden(carpeta, memoria=MEMORIA):
     """La orden completa: cgroup (memoria, procesos, tiempo) → bubblewrap (sin red, sin disco del usuario) → arnés."""
     bwrap, scope, _py = _herramientas()
-    return [scope, "--user", "--scope", "--quiet", "-p", f"MemoryMax={memoria}", "-p", "MemorySwapMax=0", "-p", f"TasksMax={TAREAS}",
+    return [scope, "--user", "--scope", "--collect", "--quiet", "-p", f"MemoryMax={memoria}", "-p", "MemorySwapMax=0", "-p", f"TasksMax={TAREAS}",
             "-p", "CPUQuota=100%", "-p", f"RuntimeMaxSec={TIEMPO_TOTAL + 4}", "--",
             bwrap, "--unshare-all", "--die-with-parent", "--new-session", "--clearenv", "--setenv", "PATH", "/usr/bin",
             "--setenv", "LANG", "C.UTF-8", "--setenv", "PYTHONDONTWRITEBYTECODE", "1", "--cap-drop", "ALL",
